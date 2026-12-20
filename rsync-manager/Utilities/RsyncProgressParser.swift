@@ -105,7 +105,12 @@ struct RsyncProgressParser {
 
     static func splitFileListBanner(_ line: String) -> (banner: String, remainder: String)? {
         let leading = line.drop(while: { $0 == " " })
-        for kind in ["receiving file list ...", "building file list ..."] where leading.hasPrefix(kind) {
+        for kind in [
+            "receiving file list ...",
+            "building file list ...",
+            "sending incremental file list",
+            "receiving incremental file list"
+        ] where leading.hasPrefix(kind) {
             let rest = leading.dropFirst(kind.count).trimmingCharacters(in: .whitespaces)
             return (kind, rest)
         }

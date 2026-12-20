@@ -364,30 +364,34 @@ class SyncTaskViewModel: ObservableObject {
         )
         activeWorkerCount = 0
 
-        let workerBody = RsyncProgressParser.combineWorkerOutputs(
-            banner: workerRun.banner,
-            outputs: workerRun.results.map(\.output)
-        )
-        if !workerBody.isEmpty {
-            logSections.append(workerBody)
-        }
-
         if let failure = workerRun.results.first(where: { $0.exitCode != 0 }) {
-            if let summary = RsyncProgressParser.formatCombinedSummary(
+            let summary = RsyncProgressParser.formatCombinedSummary(
                 summaries: workerRun.summaries,
                 elapsedSeconds: Date().timeIntervalSince(workerRun.startedAt)
-            ) {
-                logSections.append(summary)
+            )
+            let combined = RsyncProgressParser.combineWorkerOutputs(
+                banner: workerRun.banner,
+                outputs: workerRun.results.map(\.output),
+                summary: summary
+            )
+            if !combined.isEmpty {
+                logSections.append(combined)
             }
             finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: failure.exitCode)
             return
         }
         if isStopping {
-            if let summary = RsyncProgressParser.formatCombinedSummary(
+            let summary = RsyncProgressParser.formatCombinedSummary(
                 summaries: workerRun.summaries,
                 elapsedSeconds: Date().timeIntervalSince(workerRun.startedAt)
-            ) {
-                logSections.append(summary)
+            )
+            let combined = RsyncProgressParser.combineWorkerOutputs(
+                banner: workerRun.banner,
+                outputs: workerRun.results.map(\.output),
+                summary: summary
+            )
+            if !combined.isEmpty {
+                logSections.append(combined)
             }
             finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: 1)
             return
@@ -412,26 +416,34 @@ class SyncTaskViewModel: ObservableObject {
             var sweepParser = RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true)
             sweepParser.ingest(sweepResult.output)
             sweepParser.finish()
-            let sweepBody = sweepParser.formattedOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !sweepBody.isEmpty {
-                logSections.append("=== Finalize ===\n\(sweepBody)")
-            }
-            if let summary = RsyncProgressParser.formatCombinedSummary(
+            let summary = RsyncProgressParser.formatCombinedSummary(
                 summaries: workerRun.summaries,
                 finalizationSummary: sweepParser.transferSummary,
                 elapsedSeconds: Date().timeIntervalSince(workerRun.startedAt)
-            ) {
-                logSections.append(summary)
+            )
+            let combined = RsyncProgressParser.combineWorkerOutputs(
+                banner: workerRun.banner ?? sweepParser.fileListBanner,
+                outputs: workerRun.results.map(\.output) + [sweepParser.formattedOutput],
+                summary: summary
+            )
+            if !combined.isEmpty {
+                logSections.append(combined)
             }
             finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: sweepResult.exitCode)
             return
         }
 
-        if let summary = RsyncProgressParser.formatCombinedSummary(
+        let summary = RsyncProgressParser.formatCombinedSummary(
             summaries: workerRun.summaries,
             elapsedSeconds: Date().timeIntervalSince(workerRun.startedAt)
-        ) {
-            logSections.append(summary)
+        )
+        let combined = RsyncProgressParser.combineWorkerOutputs(
+            banner: workerRun.banner,
+            outputs: workerRun.results.map(\.output),
+            summary: summary
+        )
+        if !combined.isEmpty {
+            logSections.append(combined)
         }
         finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: 0)
     }

@@ -509,6 +509,7 @@ struct rsync_managerTests {
         #expect(model.logs.last?.success == true)
         let result = model.logs.last?.result ?? ""
         #expect(result.contains("=== Worker") == false)
+        #expect(result.contains("=== Finalize") == false)
         #expect(result.components(separatedBy: "building file list").count <= 2)
         #expect(result.components(separatedBy: "sent ").count == 2)
         #expect(result.components(separatedBy: "total size is ").count == 2)
