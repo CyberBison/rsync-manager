@@ -10,6 +10,7 @@ struct FormView: View {
     @State private var arguments: String
     @State private var source: String
     @State private var destination: String
+    @State private var parallelTransfers: Int
     @State private var showingAdvanced = false
     @FocusState private var nameFocused: Bool
 
@@ -23,10 +24,15 @@ struct FormView: View {
         _arguments = State(initialValue: task?.arguments ?? "-av --delete")
         _source = State(initialValue: task?.source ?? "")
         _destination = State(initialValue: task?.destination ?? "")
+        _parallelTransfers = State(initialValue: SyncTask.clampedParallelTransfers(task?.parallelTransfers ?? 1))
     }
 
     private var canSave: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !source.isEmpty && !destination.isEmpty
+    }
+
+    private var usesSSH: Bool {
+        SSHControlMaster.legacySSHTarget(from: source) != nil || SSHControlMaster.legacySSHTarget(from: destination) != nil
     }
 
     var body: some View {
@@ -59,6 +65,19 @@ struct FormView: View {
                             Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                         }.font(.callout)
                     }
+                    Picker("Parallel Transfers", selection: $parallelTransfers) {
+                        ForEach(SyncTask.parallelTransferOptions, id: \.self) { count in
+                            Text(count == 1 ? "1 (Standard)" : "\(count) workers").tag(count)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("parallelTransfersPicker")
+                    if parallelTransfers > 1 {
+                        Text(usesSSH
+                             ? "Splits transfers across \(parallelTransfers) concurrent rsync workers over a shared SSH connection (subject to server MaxSessions)."
+                             : "Splits transfers across \(parallelTransfers) concurrent rsync workers for faster multi-file syncs.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     DisclosureGroup("Advanced arguments & exclusions", isExpanded: $showingAdvanced) {
                         TextField("Arguments", text: $arguments, axis: .vertical)
                             .font(.system(.body, design: .monospaced)).lineLimit(3...8)
@@ -83,10 +102,10 @@ struct FormView: View {
 
     private func save() {
         if let task {
-            viewModel.updateTask(task, name: name, arguments: arguments, source: source, destination: destination)
+            viewModel.updateTask(task, name: name, arguments: arguments, source: source, destination: destination, parallelTransfers: parallelTransfers)
             onSave(task.id)
         } else {
-            viewModel.addTask(name: name, arguments: arguments, source: source, destination: destination)
+            viewModel.addTask(name: name, arguments: arguments, source: source, destination: destination, parallelTransfers: parallelTransfers)
             if let id = viewModel.tasks.last?.id { onSave(id) }
         }
         viewModel.saveTasks()

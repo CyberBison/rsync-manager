@@ -1,12 +1,62 @@
+import AppKit
 import SwiftUI
 
 struct SettingsView: View {
+    @EnvironmentObject private var viewModel: SyncTaskViewModel
+
+    private var engineManager: RsyncEngineManager { viewModel.engineManager }
+
+    private var preferenceBinding: Binding<RsyncEnginePreference> {
+        Binding(
+            get: { engineManager.preference },
+            set: { engineManager.preference = $0 }
+        )
+    }
+
     var body: some View {
         Form {
-            Section("Rsync Manager") {
-                LabeledContent("Sync engine", value: "/usr/bin/rsync")
-                Text("Configure folders, behaviour, and exclusions in each profile. Appearance follows your Mac’s settings.")
-                    .foregroundStyle(.secondary)
+            Section("Sync Engine") {
+                Picker("Rsync engine", selection: preferenceBinding) {
+                    ForEach(engineManager.availablePreferences) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .accessibilityIdentifier("rsyncEnginePicker")
+
+                LabeledContent("Active executable") {
+                    Text(engineManager.activeEngine.path)
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+                LabeledContent("Version", value: engineManager.activeEngine.versionSummary)
+
+                HStack {
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        engineManager.refresh()
+                    }
+                    Spacer()
+                }
+
+                if !engineManager.isHomebrewInstalled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Install GNU rsync with Homebrew for incremental recursion and live overall scan/transfer progress:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text("brew install rsync")
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button("Copy Command", systemImage: "doc.on.doc") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString("brew install rsync", forType: .string)
+                            }
+                            .labelStyle(.iconOnly)
+                            .help("Copy install command")
+                        }
+                    }
+                    .padding(.top, 4)
+                }
             }
             Section("Help") {
                 RsyncGuideLink()
@@ -14,6 +64,11 @@ struct SettingsView: View {
                 Text("If rsync cannot access a protected folder, review the app’s permissions in System Settings.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }.formStyle(.grouped).frame(width: 480, height: 320)
+        }
+        .formStyle(.grouped)
+        .frame(width: 500, height: 460)
+        .onAppear {
+            engineManager.refresh()
+        }
     }
 }

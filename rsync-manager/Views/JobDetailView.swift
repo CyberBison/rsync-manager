@@ -3,11 +3,12 @@ import SwiftUI
 struct RunStatus: View {
     let status: String
     var usesColor = true
+    var progressPercentage: Int? = nil
     private var title: String {
         switch status {
         case "success": "Completed"
         case "cancelled": "Cancelled"
-        case "running": "Syncing"
+        case "running": progressPercentage.map { "Syncing (\($0)%)" } ?? "Syncing"
         default: "Failed"
         }
     }
@@ -69,12 +70,34 @@ struct JobDetailView: View {
                             ProgressView().controlSize(.small)
                             Text(viewModel.isStopping ? "Stopping sync…" : "Sync in progress").font(.headline)
                             Spacer()
+                            if let pct = viewModel.syncProgressPercentage {
+                                Text("\(pct)%").font(.headline).monospacedDigit().foregroundStyle(.secondary)
+                            }
                             if let date = viewModel.runStartedAt {
                                 Text(date, style: .timer).monospacedDigit().foregroundStyle(.secondary)
                             }
                         }
-                        Text("Rsync is transferring files. Output will be available in History when the run finishes.")
-                            .font(.callout).foregroundStyle(.secondary)
+                        if let progress = viewModel.syncProgress {
+                            ProgressView(value: progress, total: 1.0)
+                                .progressViewStyle(.linear)
+                        } else {
+                            ProgressView()
+                                .progressViewStyle(.linear)
+                        }
+                        if let file = viewModel.currentTransferFile {
+                            Text(file)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        } else if let phase = viewModel.syncPhaseDescription {
+                            Text(phase)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Rsync is transferring files. Output will be available in History when the run finishes.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         Button("Stop Sync", systemImage: "stop.fill") { viewModel.stopSync() }
                             .buttonStyle(.glass).disabled(viewModel.isStopping)
                     }
@@ -88,6 +111,9 @@ struct JobDetailView: View {
                             .buttonStyle(.glass).disabled(isRunning)
                     }
                     Label("Source files are copied to the destination", systemImage: "arrow.right.doc.on.clipboard")
+                    if task.parallelTransfers > 1 {
+                        Label("Transfers up to \(task.parallelTransfers) files in parallel", systemImage: "square.stack.3d.up")
+                    }
                     if task.arguments.contains("--delete") {
                         Label {
                             Text("Files absent from the source may be deleted at the destination")
@@ -112,7 +138,8 @@ struct JobDetailView: View {
                     }
                     if let date = task.lastSyncDate {
                         HStack {
-                            RunStatus(status: task.lastSyncStatus ?? "error")
+                            RunStatus(status: task.lastSyncStatus ?? "error",
+                                      progressPercentage: isRunning ? viewModel.syncProgressPercentage : nil)
                             Spacer()
                             Text(date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
                         }
@@ -157,7 +184,9 @@ struct ProfileInspector: View {
         Form {
             Section("Profile Options") {
                 LabeledContent("Direction", value: "One-way")
-                LabeledContent("Executable", value: "/usr/bin/rsync")
+                LabeledContent("Parallel transfers", value: task.parallelTransfers > 1 ? "\(task.parallelTransfers) workers" : "1 (Standard)")
+                LabeledContent("Executable", value: viewModel.activeRsyncEngine.path)
+                LabeledContent("Engine", value: viewModel.activeRsyncEngine.versionSummary)
             }
             Section("Rsync arguments") {
                 Text(task.arguments.isEmpty ? "No additional arguments" : task.arguments)
@@ -169,7 +198,8 @@ struct ProfileInspector: View {
             Section("Last run") {
                 if let date = task.lastSyncDate {
                     Text(date, format: .dateTime)
-                    RunStatus(status: task.lastSyncStatus ?? "error")
+                    RunStatus(status: task.lastSyncStatus ?? "error",
+                              progressPercentage: viewModel.runningTaskID == task.id ? viewModel.syncProgressPercentage : nil)
                 } else {
                     Text("Not run yet").foregroundStyle(.secondary)
                 }

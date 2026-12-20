@@ -12,22 +12,64 @@ struct ShellHelper {
         "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
 
-    /// Drain output off the main thread; deliver completion after the pipe closes.
+    /// Stream output incrementally off the main thread; deliver completion after the pipe closes.
     /// exec replaces the shell so Stop targets rsync itself.
     @MainActor
     static func startCommand(_ command: String,
+                             environment: [String: String] = [:],
+                             currentDirectoryURL: URL? = nil,
+                             standardInputData: Data? = nil,
+                             cleanup: (@Sendable () -> Void)? = nil,
+                             onOutput: (@MainActor (String) -> Void)? = nil,
                              completion: @escaping @MainActor (String, Int32) -> Void) throws -> Process {
         let process = Process()
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        let inputPipe = standardInputData != nil ? Pipe() : nil
+        if let inputPipe {
+            process.standardInput = inputPipe
+        }
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-c", command]
-        try process.run()
+        if let currentDirectoryURL {
+            process.currentDirectoryURL = currentDirectoryURL
+        }
+        if !environment.isEmpty {
+            var env = ProcessInfo.processInfo.environment
+            for (key, value) in environment {
+                env[key] = value
+            }
+            process.environment = env
+        }
+        do {
+            try process.run()
+        } catch {
+            try? inputPipe?.fileHandleForWriting.close()
+            cleanup?()
+            throw error
+        }
+        if let inputData = standardInputData, let writer = inputPipe?.fileHandleForWriting {
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { try? writer.close() }
+                try? writer.write(contentsOf: inputData)
+            }
+        }
+        let reader = pipe.fileHandleForReading
         DispatchQueue.global(qos: .userInitiated).async {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            var collected = Data()
+            while true {
+                let chunk = reader.availableData
+                if chunk.isEmpty { break }
+                collected.append(chunk)
+                if let onOutput {
+                    let text = String(decoding: chunk, as: UTF8.self)
+                    DispatchQueue.main.async { onOutput(text) }
+                }
+            }
             process.waitUntilExit()
-            let output = String(decoding: data, as: UTF8.self)
+            cleanup?()
+            let output = String(decoding: collected, as: UTF8.self)
             let code = process.terminationStatus
             DispatchQueue.main.async { completion(output, code) }
         }
@@ -48,4 +90,3 @@ struct ShellHelper {
         return String(data: data, encoding: .utf8) ?? ""
     }
 }
-
