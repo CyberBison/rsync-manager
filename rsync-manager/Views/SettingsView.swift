@@ -3,7 +3,6 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var viewModel: SyncTaskViewModel
-    @State private var copiedInstallCommand = false
 
     private var engineManager: RsyncEngineManager { viewModel.engineManager }
 
@@ -48,12 +47,12 @@ struct SettingsView: View {
                                 .font(.system(.caption, design: .monospaced))
                                 .textSelection(.enabled)
                             Spacer()
-                            Button(copiedInstallCommand ? "Copied" : "Copy Command") {
+                            Button("Copy Command", systemImage: "doc.on.doc") {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString("brew install rsync", forType: .string)
-                                copiedInstallCommand = true
                             }
-                            .controlSize(.small)
+                            .labelStyle(.iconOnly)
+                            .help("Copy install command")
                         }
                     }
                     .padding(.top, 4)
@@ -70,7 +69,6 @@ struct SettingsView: View {
         .frame(width: 500, height: 460)
         .onAppear {
             engineManager.refresh()
-            copiedInstallCommand = false
         }
     }
 }
