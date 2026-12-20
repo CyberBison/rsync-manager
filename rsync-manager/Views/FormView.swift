@@ -58,6 +58,13 @@ struct FormView: View {
                 }
                 Section("Behaviour") {
                     Label("One-way sync", systemImage: "arrow.right")
+                    if arguments.contains("--delete") {
+                        Label {
+                            Text("Destination files missing from the source can be deleted.")
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        }.font(.callout)
+                    }
                     Picker("Parallel Transfers", selection: $parallelTransfers) {
                         ForEach(SyncTask.parallelTransferOptions, id: \.self) { count in
                             Text(count == 1 ? "1 (Standard)" : "\(count) workers").tag(count)
@@ -70,13 +77,6 @@ struct FormView: View {
                              ? "Splits transfers across \(parallelTransfers) concurrent rsync workers over a shared SSH connection (subject to server MaxSessions)."
                              : "Splits transfers across \(parallelTransfers) concurrent rsync workers for faster multi-file syncs.")
                             .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if arguments.contains("--delete") {
-                        Label {
-                            Text("Destination files missing from the source can be deleted.")
-                        } icon: {
-                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                        }.font(.callout)
                     }
                     DisclosureGroup("Advanced arguments & exclusions", isExpanded: $showingAdvanced) {
                         TextField("Arguments", text: $arguments, axis: .vertical)
