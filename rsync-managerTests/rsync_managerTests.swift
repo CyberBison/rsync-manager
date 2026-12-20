@@ -73,6 +73,11 @@ struct rsync_managerTests {
         #expect(manager.preference == .automatic)
         #expect(RsyncEnginePreference.automatic.title == "Automatic")
         #expect(manager.isHomebrewInstalled)
+        #expect(manager.availablePreferences == [.automatic, .homebrew, .system])
+        #expect(manager.activeEngine.path == "/opt/homebrew/bin/rsync")
+
+        manager.preference = .homebrew
+        #expect(manager.preference == .homebrew)
         #expect(manager.activeEngine.path == "/opt/homebrew/bin/rsync")
 
         // Switching to system overrides and persists
@@ -93,8 +98,8 @@ struct rsync_managerTests {
         #expect(reloaded.preference == .system)
         #expect(reloaded.activeEngine.path == "/usr/bin/rsync")
 
-        // Falls back to system when Homebrew is missing
-        reloaded.preference = .automatic
+        // Falls back to system and hides/resets Homebrew preference when uninstalled
+        defaults.set(RsyncEnginePreference.homebrew.rawValue, forKey: RsyncEngineManager.preferenceKey)
         let noHomebrew = RsyncEngineManager(
             userDefaults: defaults,
             homebrewCandidatePaths: ["/opt/homebrew/bin/rsync"],
@@ -103,6 +108,10 @@ struct rsync_managerTests {
             versionRunner: { _ in "openrsync: protocol version 29" }
         )
         #expect(!noHomebrew.isHomebrewInstalled)
+        #expect(noHomebrew.availablePreferences == [.automatic, .system])
+        #expect(noHomebrew.preference == .automatic)
+        noHomebrew.preference = .homebrew
+        #expect(noHomebrew.preference == .automatic)
         #expect(noHomebrew.activeEngine.path == "/usr/bin/rsync")
     }
 

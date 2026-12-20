@@ -93,6 +93,10 @@ final class RsyncEngineManager: ObservableObject {
 
     @Published var preference: RsyncEnginePreference {
         didSet {
+            if preference == .homebrew && !isHomebrewInstalled {
+                preference = .automatic
+                return
+            }
             userDefaults.set(preference.rawValue, forKey: Self.preferenceKey)
         }
     }
@@ -134,6 +138,10 @@ final class RsyncEngineManager: ObservableObject {
         detectedHomebrewEngine != nil
     }
 
+    var availablePreferences: [RsyncEnginePreference] {
+        isHomebrewInstalled ? [.automatic, .homebrew, .system] : [.automatic, .system]
+    }
+
     var activeEngine: RsyncEngineInfo {
         switch preference {
         case .automatic, .homebrew:
@@ -171,6 +179,10 @@ final class RsyncEngineManager: ObservableObject {
                 isGNU3: false,
                 versionSummary: RsyncEngineInfo.fallbackSystem.versionSummary
             )
+        }
+
+        if !isHomebrewInstalled && preference == .homebrew {
+            preference = .automatic
         }
     }
 

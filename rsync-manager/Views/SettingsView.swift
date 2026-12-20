@@ -18,18 +18,11 @@ struct SettingsView: View {
         Form {
             Section("Sync Engine") {
                 Picker("Rsync engine", selection: preferenceBinding) {
-                    Text(RsyncEnginePreference.automatic.title).tag(RsyncEnginePreference.automatic)
-                    Text(engineManager.isHomebrewInstalled
-                         ? RsyncEnginePreference.homebrew.title
-                         : "\(RsyncEnginePreference.homebrew.title) (Not installed)")
-                        .tag(RsyncEnginePreference.homebrew)
-                    Text(RsyncEnginePreference.system.title).tag(RsyncEnginePreference.system)
+                    ForEach(engineManager.availablePreferences) { option in
+                        Text(option.title).tag(option)
+                    }
                 }
                 .accessibilityIdentifier("rsyncEnginePicker")
-
-                Text("Automatic uses Homebrew GNU rsync when installed and falls back to /usr/bin/rsync.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
 
                 LabeledContent("Active executable") {
                     Text(engineManager.activeEngine.path)
@@ -47,7 +40,7 @@ struct SettingsView: View {
 
                 if !engineManager.isHomebrewInstalled {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Install GNU rsync 3.x with Homebrew for incremental recursion and live overall scan/transfer progress:")
+                        Text("Install GNU rsync with Homebrew for incremental recursion and live overall scan/transfer progress:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack {
