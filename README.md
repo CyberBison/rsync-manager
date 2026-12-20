@@ -17,6 +17,7 @@ Create reusable sync profiles, choose source and destination folders, and run ba
 - **Manual sync controls**: Run and stop syncs directly from the app.
 - **Custom arguments and exclusions**: Configure rsync flags for each profile and inspect them in Profile Options.
 - **Sync history**: Inspect, filter, search, and copy output from previous runs.
+- **Update notifications**: Automatically checks for new versions online and shows an **Update Available** notification in the toolbar linking to [rsync.cyberbison.dev](https://rsync.cyberbison.dev/), with or without Homebrew installed.
 - **Native macOS interface**: Use keyboard shortcuts, inspectors, and system Light and Dark appearances.
 
 The app is under active development. Scheduled backups and notifications are planned enhancements.
@@ -76,6 +77,8 @@ The app is under active development. Scheduled backups and notifications are pla
 6. Right-click a profile to edit or delete it. Deleting a profile preserves its files and history.
 
 The interface uses native macOS navigation, inspectors, sheets, and Liquid Glass controls. Appearance follows the system. Existing `sync_tasks.json` and `sync_logs.json` formats and storage locations are retained; older profiles without arguments still load with their original defaults.
+
+`rsync-manager` automatically checks the official Homebrew cask metadata over HTTPS to detect newer versions (without requiring Homebrew to be installed). When an update is available, a green **Update Available** button appears in the toolbar and opens [rsync.cyberbison.dev](https://rsync.cyberbison.dev/). You can also check manually from **Help › Check for Updates…** or **Settings › Updates**.
 
 ### Development checks
 

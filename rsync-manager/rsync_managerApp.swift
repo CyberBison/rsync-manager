@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct rsync_managerApp: App {
     @StateObject private var viewModel: SyncTaskViewModel
+    @StateObject private var updateChecker: UpdateChecker
 
     init() {
         #if DEBUG
@@ -13,6 +14,7 @@ struct rsync_managerApp: App {
         #else
         _viewModel = StateObject(wrappedValue: SyncTaskViewModel())
         #endif
+        _updateChecker = StateObject(wrappedValue: UpdateChecker.makeAppChecker())
     }
 
     private var testAppearance: ColorScheme? {
@@ -25,11 +27,41 @@ struct rsync_managerApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            ContentView().environmentObject(viewModel).preferredColorScheme(testAppearance)
+            ContentView()
+                .environmentObject(viewModel)
+                .environmentObject(updateChecker)
+                .preferredColorScheme(testAppearance)
+                .task { updateChecker.start() }
         }
         .defaultSize(width: 1080, height: 740)
-        .commands { ProfileCommands() }
-        Settings { SettingsView().preferredColorScheme(testAppearance) }
+        .commands {
+            ProfileCommands()
+            UpdateHelpCommands(updateChecker: updateChecker)
+        }
+        Settings {
+            SettingsView()
+                .environmentObject(updateChecker)
+                .preferredColorScheme(testAppearance)
+        }
+    }
+}
+
+struct UpdateHelpCommands: Commands {
+    @ObservedObject var updateChecker: UpdateChecker
+
+    var body: some Commands {
+        CommandGroup(after: .help) {
+            if let version = updateChecker.availableVersion {
+                Button("Update Available (\(version.description))…") {
+                    updateChecker.openDownloadPage()
+                }
+            } else {
+                Button(updateChecker.status == .checking ? "Checking for Updates…" : "Check for Updates…") {
+                    updateChecker.triggerManualCheck(presentAlert: true)
+                }
+                .disabled(updateChecker.status == .checking)
+            }
+        }
     }
 }
 

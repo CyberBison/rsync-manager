@@ -4,7 +4,13 @@ final class rsync_managerUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
-    private func launch(dark: Bool = false, narrow: Bool = false, empty: Bool = false, forRun: Bool = false) throws -> XCUIApplication {
+    private func launch(
+        dark: Bool = false,
+        narrow: Bool = false,
+        empty: Bool = false,
+        forRun: Bool = false,
+        updateVersion: String? = nil
+    ) throws -> XCUIApplication {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rsync-ui-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
@@ -36,6 +42,10 @@ final class rsync_managerUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing"] + (dark ? ["-dark"] : []) + (narrow ? ["-narrow"] : [])
         app.launchEnvironment["RSYNC_TEST_DIRECTORY"] = directory.path
+        if let updateVersion {
+            app.launchEnvironment["RSYNC_TEST_UPDATE_VERSION"] = updateVersion
+            app.launchEnvironment["RSYNC_TEST_PREFERENCES"] = "rsync-ui-prefs-\(UUID().uuidString)"
+        }
         app.launch()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 10))
         return app
@@ -126,6 +136,33 @@ final class rsync_managerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No history yet"].waitForExistence(timeout: 3))
         capture(app, "Dark-Empty-History")
         app.terminate()
+    }
+
+    @MainActor func testUpdateAvailableNotificationPillAndSettings() throws {
+        for dark in [false, true] {
+            let mode = dark ? "Dark" : "Light"
+            let app = try launch(dark: dark, updateVersion: "99.0.0")
+            let updateButton = app.buttons["Update Available"]
+            XCTAssertTrue(updateButton.waitForExistence(timeout: 5))
+            XCTAssertTrue(updateButton.isHittable)
+            let runButton = app.buttons["Run Sync"]
+            XCTAssertTrue(runButton.exists)
+            XCTAssertLessThanOrEqual(updateButton.frame.maxX, runButton.frame.minX)
+            capture(app, "\(mode)-Update-Pill")
+
+            let helpMenu = app.menuBars.menuBarItems["Help"]
+            XCTAssertTrue(helpMenu.exists)
+            helpMenu.click()
+            XCTAssertTrue(helpMenu.menuItems["Update Available (99.0.0)…"].waitForExistence(timeout: 3))
+            XCTAssertFalse(helpMenu.menuItems["Automatically Check for Updates"].exists)
+            app.typeKey(.escape, modifierFlags: [])
+
+            app.typeKey(",", modifierFlags: .command)
+            XCTAssertTrue(app.buttons["Update Available (99.0.0)"].waitForExistence(timeout: 3))
+            XCTAssertFalse(app.checkBoxes["Automatically check for updates"].exists)
+            capture(app, "\(mode)-Update-Settings")
+            app.terminate()
+        }
     }
 
 }

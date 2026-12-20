@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var viewModel: SyncTaskViewModel
+    @EnvironmentObject private var updateChecker: UpdateChecker
     @State private var selection: UUID?
     @State private var presentation: ProfilePresentation?
     @State private var deletingTask: SyncTask?
@@ -39,7 +40,26 @@ struct ContentView: View {
             .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(selectedTask?.name ?? "Rsync Manager")
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                if let version = updateChecker.availableVersion {
+                    ToolbarItem(placement: .automatic) {
+                        Button {
+                            updateChecker.openDownloadPage()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text("Update Available")
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .font(.callout.weight(.semibold))
+                        }
+                        .buttonStyle(.glassProminent)
+                        .tint(.green)
+                        .help("Version \(version) is available. Open rsync.cyberbison.dev to update.")
+                        .accessibilityLabel("Update Available")
+                        .accessibilityHint("Opens rsync.cyberbison.dev for version \(version)")
+                    }
+                }
+                ToolbarItemGroup(placement: .automatic) {
                     if let task = selectedTask {
                         if viewModel.runningTaskID == task.id {
                             Button("Stop Sync", systemImage: "stop.fill") { viewModel.stopSync() }
@@ -50,8 +70,6 @@ struct ContentView: View {
                                 .keyboardShortcut("r", modifiers: .command)
                         }
                     }
-                }
-                ToolbarItemGroup(placement: .automatic) {
                     Button("History", systemImage: "clock.arrow.circlepath") { presentation = .history(selection) }
                         .keyboardShortcut("h", modifiers: [.command, .shift])
                     Button("Profile Options", systemImage: "sidebar.right") { toggleInspector() }
