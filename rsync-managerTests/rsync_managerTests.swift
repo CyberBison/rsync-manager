@@ -159,6 +159,62 @@ struct rsync_managerTests {
         #expect(completionResult == true)
     }
 
+    @MainActor @Test func folderAccessRejectsUnreadableSavedBookmark() throws {
+        let suiteName = "FolderSandboxTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FolderBookmark-\(UUID().uuidString)", isDirectory: true)
+        let parent = root.appendingPathComponent("parent", isDirectory: true)
+        let child = parent.appendingPathComponent("child", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let writer = FolderSandboxAccessManager(userDefaults: defaults)
+        writer.bookmarkDirectory(parent)
+
+        let relaunched = FolderSandboxAccessManager(userDefaults: defaults, directoryAccessProbe: { _ in false })
+        #expect(!relaunched.activateSavedAccess(forPath: child.path))
+    }
+
+    @MainActor @Test func folderAccessEvictsActiveBookmarkWhenAccessRevoked() throws {
+        let suiteName = "FolderSandboxTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FolderBookmark-\(UUID().uuidString)", isDirectory: true)
+        let parent = root.appendingPathComponent("parent", isDirectory: true)
+        let child = parent.appendingPathComponent("child", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var canRead = true
+        let manager = FolderSandboxAccessManager(userDefaults: defaults, directoryAccessProbe: { _ in canRead })
+        manager.bookmarkDirectory(parent)
+        #expect(manager.activateSavedAccess(forPath: child.path))
+
+        canRead = false
+        #expect(!manager.activateSavedAccess(forPath: child.path))
+    }
+
+    @MainActor @Test func folderAccessAllowsNonExistentChildUnderAccessibleBookmark() throws {
+        let suiteName = "FolderSandboxTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FolderBookmark-\(UUID().uuidString)", isDirectory: true)
+        let parent = root.appendingPathComponent("parent", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let writer = FolderSandboxAccessManager(userDefaults: defaults)
+        writer.bookmarkDirectory(parent)
+
+        let relaunched = FolderSandboxAccessManager(userDefaults: defaults)
+        let nonExistentChild = parent.appendingPathComponent("future/nested").path
+        #expect(relaunched.activateSavedAccess(forPath: nonExistentChild))
+    }
+
     @MainActor @Test func profilesPersistWithoutChangingTheirSchema() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

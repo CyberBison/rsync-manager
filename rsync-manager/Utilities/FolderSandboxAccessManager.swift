@@ -7,11 +7,41 @@ final class FolderSandboxAccessManager {
     private let bookmarksKey = "io.cyberbison.rsync-manager.folderBookmarks"
     private let userDefaults: UserDefaults
     private let bypassPermissionPrompts: Bool
+    private let directoryAccessProbe: (String) -> Bool
     private var activeDirectoryURLs: [String: URL] = [:]
 
-    init(userDefaults: UserDefaults = .standard, bypassPermissionPrompts: Bool = false) {
+    init(
+        userDefaults: UserDefaults = .standard,
+        bypassPermissionPrompts: Bool = false,
+        directoryAccessProbe: ((String) -> Bool)? = nil
+    ) {
         self.userDefaults = userDefaults
         self.bypassPermissionPrompts = bypassPermissionPrompts
+        self.directoryAccessProbe = directoryAccessProbe ?? Self.defaultDirectoryAccessProbe
+    }
+
+    static func defaultDirectoryAccessProbe(_ rawPath: String) -> Bool {
+        var current = rawPath
+        while !current.isEmpty {
+            if let dir = opendir(current) {
+                closedir(dir)
+                return true
+            }
+            let err = errno
+            if err == EPERM || err == EACCES {
+                return false
+            }
+            if err == ENOENT || err == ENOTDIR {
+                let parent = (current as NSString).deletingLastPathComponent
+                if parent.isEmpty || parent == current {
+                    return false
+                }
+                current = parent
+                continue
+            }
+            return true
+        }
+        return false
     }
 
     static func realUserHomeDirectoryURL() -> URL {
@@ -110,10 +140,19 @@ final class FolderSandboxAccessManager {
         let normalizedTarget = normalizePath(rawPath)
         guard !normalizedTarget.isEmpty else { return true }
 
-        if activeDirectoryURLs.contains(where: { key, activeURL in
+        let matchingActiveEntries = activeDirectoryURLs.filter { key, activeURL in
             isPath(normalizedTarget, coveredBy: key) || isPath(normalizedTarget, coveredBy: activeURL.path)
-        }) {
-            return true
+        }
+        for (key, activeURL) in matchingActiveEntries {
+            let bookmarkedPath = normalizePath(activeURL.path)
+            let probeAnchor = bookmarkedPath.isEmpty ? key : bookmarkedPath
+            if hasUsableAccess(to: normalizedTarget, via: probeAnchor) {
+                return true
+            }
+            if !directoryAccessProbe(probeAnchor) {
+                activeURL.stopAccessingSecurityScopedResource()
+                activeDirectoryURLs.removeValue(forKey: key)
+            }
         }
 
         var stored = loadBookmarks()
@@ -139,6 +178,10 @@ final class FolderSandboxAccessManager {
             }
             let resolvedKey = normalizePath(resolvedURL.path)
             let storeKey = resolvedKey.isEmpty ? key : resolvedKey
+            guard hasUsableAccess(to: normalizedTarget, via: storeKey) else {
+                resolvedURL.stopAccessingSecurityScopedResource()
+                continue
+            }
             activeDirectoryURLs[storeKey] = resolvedURL
             if isStale, let refreshed = try? resolvedURL.bookmarkData(
                 options: [.withSecurityScope],
@@ -263,6 +306,10 @@ final class FolderSandboxAccessManager {
             let response = panel.runModal()
             completion(response, panel.url)
         }
+    }
+
+    private func hasUsableAccess(to normalizedTarget: String, via bookmarkedPath: String) -> Bool {
+        directoryAccessProbe(bookmarkedPath) && directoryAccessProbe(normalizedTarget)
     }
 
     private func isContained(_ candidate: String, in parent: String) -> Bool {
