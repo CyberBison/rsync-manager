@@ -9,7 +9,19 @@ struct rsync_managerTests {
         """.utf8)
         let profile = try JSONDecoder().decode(SyncTask.self, from: data)
         #expect(profile.arguments == "-av --delete")
+        #expect(profile.parallelTransfers == 1)
         #expect(try JSONDecoder().decode(SyncTask.self, from: JSONEncoder().encode(profile)) == profile)
+    }
+
+    @Test func parallelTransfersClampsOnDecode() throws {
+        let lowData = Data("""
+        {"id":"AA747039-EA72-4BDA-BA78-5D4D50604121","name":"Low","source":"/a","destination":"/b","isActive":true,"parallelTransfers":0}
+        """.utf8)
+        let highData = Data("""
+        {"id":"AA747039-EA72-4BDA-BA78-5D4D50604122","name":"High","source":"/a","destination":"/b","isActive":true,"parallelTransfers":32}
+        """.utf8)
+        #expect(try JSONDecoder().decode(SyncTask.self, from: lowData).parallelTransfers == 1)
+        #expect(try JSONDecoder().decode(SyncTask.self, from: highData).parallelTransfers == 8)
     }
 
     @Test func shellPathsRemainLiteral() throws {
@@ -21,6 +33,156 @@ struct rsync_managerTests {
     @Test func legacyErrorLogsArePresentedAsFailures() {
         let log = LogEntry(id: UUID(), timestamp: Date(), taskId: UUID(), result: "rsync error: permission denied", success: true)
         #expect(log.displayStatus == "error")
+    }
+
+    @MainActor @Test func engineManagerParsesVersionsAndAutoPrefersHomebrew() throws {
+        let suiteName = "RsyncEngineTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let gnuInfo = RsyncEngineInfo.parseVersionOutput(
+            "rsync  version 3.4.1  protocol version 32\nCopyright (C) 1996-2025",
+            path: "/opt/homebrew/bin/rsync"
+        )
+        #expect(gnuInfo.kind == .homebrewGNU)
+        #expect(gnuInfo.isGNU3)
+        #expect(gnuInfo.supportsInfoProgress2)
+        #expect(gnuInfo.versionSummary == "GNU rsync 3.4.1 (protocol 32)")
+
+        let openInfo = RsyncEngineInfo.parseVersionOutput(
+            "openrsync: protocol version 29\nrsync version 2.6.9 compatible",
+            path: "/usr/bin/rsync"
+        )
+        #expect(openInfo.kind == .systemOpenRsync)
+        #expect(!openInfo.isGNU3)
+        #expect(!openInfo.supportsInfoProgress2)
+        #expect(openInfo.versionSummary == "Apple openrsync (protocol 29)")
+
+        // Automatic prefers Homebrew when installed
+        let manager = RsyncEngineManager(
+            userDefaults: defaults,
+            homebrewCandidatePaths: ["/opt/homebrew/bin/rsync"],
+            systemPath: "/usr/bin/rsync",
+            isExecutable: { _ in true },
+            versionRunner: { path in
+                path.contains("homebrew")
+                    ? "rsync  version 3.4.1  protocol version 32"
+                    : "openrsync: protocol version 29"
+            }
+        )
+        #expect(manager.preference == .automatic)
+        #expect(RsyncEnginePreference.automatic.title == "Automatic")
+        #expect(manager.isHomebrewInstalled)
+        #expect(manager.activeEngine.path == "/opt/homebrew/bin/rsync")
+
+        // Switching to system overrides and persists
+        manager.preference = .system
+        #expect(manager.activeEngine.path == "/usr/bin/rsync")
+
+        let reloaded = RsyncEngineManager(
+            userDefaults: defaults,
+            homebrewCandidatePaths: ["/opt/homebrew/bin/rsync"],
+            systemPath: "/usr/bin/rsync",
+            isExecutable: { _ in true },
+            versionRunner: { path in
+                path.contains("homebrew")
+                    ? "rsync  version 3.4.1  protocol version 32"
+                    : "openrsync: protocol version 29"
+            }
+        )
+        #expect(reloaded.preference == .system)
+        #expect(reloaded.activeEngine.path == "/usr/bin/rsync")
+
+        // Falls back to system when Homebrew is missing
+        reloaded.preference = .automatic
+        let noHomebrew = RsyncEngineManager(
+            userDefaults: defaults,
+            homebrewCandidatePaths: ["/opt/homebrew/bin/rsync"],
+            systemPath: "/usr/bin/rsync",
+            isExecutable: { $0 == "/usr/bin/rsync" },
+            versionRunner: { _ in "openrsync: protocol version 29" }
+        )
+        #expect(!noHomebrew.isHomebrewInstalled)
+        #expect(noHomebrew.activeEngine.path == "/usr/bin/rsync")
+    }
+
+    @Test func progressParserHandlesGNUProgress2AndOpenRsync() {
+        var gnu = RsyncProgressParser(mode: .gnuProgress2)
+        gnu.ingest("1,250 files...\r")
+        #expect(gnu.scannedFileCount == 1250)
+        #expect(gnu.formattedOutput.isEmpty)
+        gnu.ingest("    123,456,789  42%   12.34MB/s    0:00:15 (xfr#18, to-chk=50/1250)\r")
+        #expect(gnu.progress == 0.42)
+        #expect(gnu.completedFileCount == 18)
+        #expect(gnu.completedFileBytes == 123_456_789)
+        gnu.ingest("docs/notes.txt\n")
+        gnu.finish()
+        #expect(gnu.formattedOutput == "docs/notes.txt\n")
+
+        var open = RsyncProgressParser(mode: .openrsync)
+        open.ingest("Transfer starting: 3 files\nfile1.txt\n 32768 50% 32.00KB/s 00:00:01\r")
+        #expect(open.currentTransferFile == "file1.txt")
+        #expect(open.currentFileBytesTransferred == 32768)
+        #expect(open.progress == 0.25)
+        open.ingest(" 65536 100% 64.00KB/s 00:00:01 (xfer#1, to-check=1/3)\n")
+        open.finish()
+        #expect(open.completedFileBytes == 65536)
+        #expect(open.completedFileCount == 1)
+        #expect(open.progress == 0.5)
+        #expect(open.formattedOutput == "Transfer starting: 3 files\nfile1.txt\n")
+
+        let gnuEngine = RsyncEngineInfo(path: "/opt/homebrew/bin/rsync", kind: .homebrewGNU, isGNU3: true, versionSummary: "GNU rsync 3.4.1 (protocol 32)")
+        #expect(RsyncProgressParser.decorateArguments("-av", engine: gnuEngine) == "-av --info=flist2,progress2")
+        #expect(RsyncProgressParser.decorateArguments("-av", engine: gnuEngine, forParallelWorker: true) == "--progress -av")
+    }
+
+    @Test func parallelPlannerParsesDiscoveryAndBalancesBuckets() {
+        #expect(ParallelSyncPlanner.canUseParallelTransfers(arguments: "-av --delete"))
+        #expect(!ParallelSyncPlanner.canUseParallelTransfers(arguments: "-av --dry-run"))
+        #expect(!ParallelSyncPlanner.canUseParallelTransfers(arguments: "-avn"))
+        #expect(!ParallelSyncPlanner.canUseParallelTransfers(arguments: "-av --files-from=list.txt"))
+        #expect(!ParallelSyncPlanner.canUseParallelTransfers(arguments: "-av --write-batch=b"))
+
+        #expect(ParallelSyncPlanner.workerArguments(from: "-av --delete --delete-excluded --exclude='*.tmp'") == "-av --exclude='*.tmp'")
+
+        let discovery = """
+        Transfer starting: 6 files
+        *deleting stale.txt
+        cd+++++++ 96 src/
+        cd+++++++ 128 src/sub dir/
+        >f+++++++ 1000 src/  leading space & 'quote.txt
+        <f+++++++ 50 src/sub dir/pull.txt
+        cL+++++++ 5 src/link.txt
+        sent 200 bytes  received 40 bytes
+        total size is 1055  speedup is 4.40
+        """
+        let plan = ParallelSyncPlanner.parseDiscoveryOutput(
+            discovery,
+            source: "/tmp/src",
+            destination: "/tmp/dst",
+            arguments: "-av --delete"
+        )
+        #expect(plan.workerSource == "/tmp/src/")
+        #expect(plan.workerDestination == "/tmp/dst/src/")
+        #expect(plan.needsFinalizationPass)
+        #expect(plan.directoriesToCreate == ["sub dir/"])
+        #expect(plan.transferFiles == [
+            ParallelTransferFile(relativePath: "  leading space & 'quote.txt", size: 1000),
+            ParallelTransferFile(relativePath: "sub dir/pull.txt", size: 50)
+        ])
+
+        let files = [
+            ParallelTransferFile(relativePath: "huge.bin", size: 1000),
+            ParallelTransferFile(relativePath: "a.txt", size: 100),
+            ParallelTransferFile(relativePath: "b.txt", size: 100),
+            ParallelTransferFile(relativePath: "c.txt", size: 100),
+            ParallelTransferFile(relativePath: "d.txt", size: 100)
+        ]
+        let buckets = ParallelSyncPlanner.partitionFiles(files, workerCount: 3)
+        #expect(buckets.count == 3)
+        #expect(buckets[0].map(\.relativePath) == ["huge.bin"])
+        #expect(buckets[1].count == 2)
+        #expect(buckets[2].count == 2)
     }
 
     @MainActor @Test func asyncCommandReportsExitStatus() async throws {
@@ -72,6 +234,84 @@ struct rsync_managerTests {
         }
         #expect(model.logs.last?.success == false)
         #expect(model.tasks.first?.lastSyncStatus == "error")
+    }
+
+    @MainActor @Test func parallelOneWaySyncTransfersMultipleFilesHandlesDeletesAndSymlinks() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rsync-par-\(UUID().uuidString)")
+        let source = directory.appendingPathComponent("source")
+        let destination = directory.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: source.appendingPathComponent("nested dir"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for i in 0..<8 {
+            let folder = i % 2 == 0 ? source : source.appendingPathComponent("nested dir")
+            let name = i == 0 ? "it's file 0.txt" : "file_\(i).txt"
+            try Data("payload-\(i)".utf8).write(to: folder.appendingPathComponent(name))
+        }
+        try FileManager.default.createSymbolicLink(atPath: source.appendingPathComponent("link.txt").path, withDestinationPath: "it's file 0.txt")
+        try Data("stale".utf8).write(to: destination.appendingPathComponent("stale.txt"))
+
+        let model = SyncTaskViewModel(storageDirectory: directory)
+        model.addTask(
+            name: "ParallelSync",
+            arguments: "-av --delete",
+            source: source.path + "/",
+            destination: destination.path + "/",
+            parallelTransfers: 4
+        )
+
+        model.runSync(task: try #require(model.tasks.first))
+        for _ in 0..<200 where model.runningTaskID != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        #expect(model.runningTaskID == nil)
+        #expect(model.syncProgress == nil)
+        #expect(model.logs.count == 1)
+        #expect(model.logs.last?.success == true)
+        #expect(model.tasks.first?.lastSyncStatus == "success")
+        #expect(try String(contentsOf: destination.appendingPathComponent("it's file 0.txt"), encoding: .utf8) == "payload-0")
+        #expect(try String(contentsOf: destination.appendingPathComponent("nested dir/file_1.txt"), encoding: .utf8) == "payload-1")
+        #expect(!FileManager.default.fileExists(atPath: destination.appendingPathComponent("stale.txt").path))
+        let linkTarget = try FileManager.default.destinationOfSymbolicLink(atPath: destination.appendingPathComponent("link.txt").path)
+        #expect(linkTarget == "it's file 0.txt")
+    }
+
+    @MainActor @Test func parallelSyncStopCancelsAllWorkers() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rsync-par-cancel-\(UUID().uuidString)")
+        let source = directory.appendingPathComponent("source")
+        let destination = directory.appendingPathComponent("destination")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for i in 0..<4 {
+            try Data(repeating: UInt8(65 + i), count: 128 * 1024).write(to: source.appendingPathComponent("big_\(i).bin"))
+        }
+
+        let model = SyncTaskViewModel(storageDirectory: directory)
+        model.addTask(
+            name: "ParallelCancel",
+            arguments: "-av --bwlimit=8",
+            source: source.path + "/",
+            destination: destination.path + "/",
+            parallelTransfers: 4
+        )
+
+        model.runSync(task: try #require(model.tasks.first))
+        for _ in 0..<100 where model.activeWorkerCount == 0 && model.runningTaskID != nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        model.stopSync()
+        for _ in 0..<200 where model.runningTaskID != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        #expect(model.runningTaskID == nil)
+        #expect(model.tasks.first?.lastSyncStatus == "cancelled")
+        #expect(model.logs.last?.success == false)
+        #expect(model.logs.last?.result.contains("Sync cancelled by user.") == true)
     }
 
     @MainActor @Test func profilesPersistWithoutChangingTheirSchema() throws {

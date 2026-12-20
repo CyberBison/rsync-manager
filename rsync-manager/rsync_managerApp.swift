@@ -29,7 +29,7 @@ struct rsync_managerApp: App {
         }
         .defaultSize(width: 1080, height: 740)
         .commands { ProfileCommands() }
-        Settings { SettingsView().preferredColorScheme(testAppearance) }
+        Settings { SettingsView().environmentObject(viewModel).preferredColorScheme(testAppearance) }
     }
 }
 

@@ -5,6 +5,7 @@
 //  Created by CyberBison on 23.01.2025.
 //
 
+import Combine
 import Foundation
 
 @MainActor
@@ -16,20 +17,38 @@ class SyncTaskViewModel: ObservableObject {
     @Published private(set) var runningTaskID: UUID?
     @Published private(set) var runStartedAt: Date?
     @Published private(set) var isStopping = false
-    private var runningProcess: Process?
+    @Published private(set) var syncProgress: Double?
+    @Published private(set) var currentTransferFile: String?
+    @Published private(set) var syncPhaseDescription: String?
+    @Published private(set) var activeWorkerCount: Int = 0
+
+    let engineManager: RsyncEngineManager
+    var activeRsyncEngine: RsyncEngineInfo { engineManager.activeEngine }
+
+    var syncProgressPercentage: Int? {
+        syncProgress.map { Int(($0 * 100).rounded()) }
+    }
+
+    private var runningProcesses: [UUID: Process] = [:]
+    private var activeControlMaster: SSHControlMaster?
+    private var engineCancellable: AnyCancellable?
 
     private let tasksFileName = "sync_tasks.json"
     private let logsFileName = "sync_logs.json"
     
     private let storageDirectory: URL?
 
-    init(storageDirectory: URL? = nil) {
+    init(storageDirectory: URL? = nil, engineManager: RsyncEngineManager? = nil) {
         self.storageDirectory = storageDirectory
+        self.engineManager = engineManager ?? RsyncEngineManager()
+        self.engineCancellable = self.engineManager.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         loadTasks()
         loadLogs()
     }
     
-    func addTask(name: String, arguments: String, source: String, destination: String) {
+    func addTask(name: String, arguments: String, source: String, destination: String, parallelTransfers: Int = 1) {
         let newTask = SyncTask(
             id: UUID(),
             name: name,
@@ -38,67 +57,427 @@ class SyncTaskViewModel: ObservableObject {
             destination: destination,
             lastSyncDate: nil,
             lastSyncStatus: nil,
-            isActive: true
+            isActive: true,
+            parallelTransfers: parallelTransfers
         )
         tasks.append(newTask)
     }
     
-    func updateTask(_ task: SyncTask, name: String, arguments: String, source: String, destination: String) {
+    func updateTask(_ task: SyncTask, name: String, arguments: String, source: String, destination: String, parallelTransfers: Int = 1) {
         if let index = tasks.firstIndex(where: { $0.id == task.id }) {
-                tasks[index] = SyncTask(
-                    id: task.id,
-                    name: name,
-                    arguments: arguments,
-                    source: source,
-                    destination: destination,
-                    lastSyncDate: task.lastSyncDate,
-                    lastSyncStatus: task.lastSyncStatus,
-                    isActive: task.isActive
-                )
+            let updated = SyncTask(
+                id: task.id,
+                name: name,
+                arguments: arguments,
+                source: source,
+                destination: destination,
+                lastSyncDate: task.lastSyncDate,
+                lastSyncStatus: task.lastSyncStatus,
+                isActive: task.isActive,
+                parallelTransfers: parallelTransfers
+            )
+            tasks[index] = updated
+            if selectedTask?.id == task.id {
+                selectedTask = updated
             }
         }
+    }
+
+    func buildRsyncCommand(
+        for task: SyncTask,
+        arguments overrideArguments: String? = nil,
+        source overrideSource: String? = nil,
+        destination overrideDestination: String? = nil,
+        controlSocketPath: String? = nil
+    ) -> String {
+        let enginePath = activeRsyncEngine.path
+        let executable = enginePath.contains(" ") ? ShellHelper.quote(enginePath) : enginePath
+        let effectiveArgs = overrideArguments ?? task.arguments
+        let sourceArg = overrideSource ?? task.source
+        let destArg = overrideDestination ?? task.destination
+
+        var extraArgs = ""
+        let tokens = effectiveArgs.split(whereSeparator: \.isWhitespace)
+        let hasCustomRsh = tokens.contains("-e") || tokens.contains { $0.hasPrefix("--rsh") }
+        if let controlSocketPath, !hasCustomRsh {
+            let sshCmd = "/usr/bin/ssh -o ControlPath=\(ShellHelper.quote(controlSocketPath)) -o ControlMaster=no"
+            extraArgs = " -e \(ShellHelper.quote(sshCmd))"
+        }
+        let argsPart = effectiveArgs.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = argsPart.isEmpty ? "exec \(executable)" : "exec \(executable) \(argsPart)"
+        return "\(prefix)\(extraArgs) \(ShellHelper.quote(sourceArg)) \(ShellHelper.quote(destArg))"
+    }
     
     func runSync(task: SyncTask) {
         guard runningTaskID == nil else { return }
         runningTaskID = task.id
         runStartedAt = Date()
         isStopping = false
+        syncProgress = nil
+        currentTransferFile = nil
+        syncPhaseDescription = "Connecting & scanning files…"
+        activeWorkerCount = 0
+
+        if task.parallelTransfers > 1 && ParallelSyncPlanner.canUseParallelTransfers(arguments: task.arguments) {
+            Task { [weak self] in
+                await self?.runParallelSync(task: task)
+            }
+            return
+        }
+
+        runSingleStreamSync(task: task)
+    }
+
+    private func runSingleStreamSync(task: SyncTask, controlSocketPath: String? = nil, prefixNotes: [String] = []) {
+        let engine = activeRsyncEngine
+        let effectiveArgs = RsyncProgressParser.decorateArguments(task.arguments, engine: engine, forParallelWorker: false)
+        let baseCommand = buildRsyncCommand(
+            for: task,
+            arguments: effectiveArgs,
+            controlSocketPath: controlSocketPath
+        )
+        let mode: RsyncProgressMode = engine.supportsInfoProgress2 ? .gnuProgress2 : .openrsync
+        var parser = RsyncProgressParser(mode: mode)
+        let processKey = UUID()
+
         do {
-            // Keep the existing shell-based free-form arguments. Quote folder paths
-            // literally so spaces, apostrophes, and shell characters remain paths.
-            let command = "exec /usr/bin/rsync \(task.arguments) \(ShellHelper.quote(task.source)) \(ShellHelper.quote(task.destination))"
-            runningProcess = try ShellHelper.startCommand(command) { [weak self] output, exitCode in
-                guard let self else { return }
-                let cancelled = self.isStopping
-                let status = cancelled ? "cancelled" : (exitCode == 0 ? "success" : "error")
-                if let index = self.tasks.firstIndex(where: { $0.id == task.id }) {
-                    self.tasks[index].lastSyncDate = Date()
-                    self.tasks[index].lastSyncStatus = status
+            let process = try ShellHelper.startCommand(
+                baseCommand,
+                onOutput: { [weak self] chunk in
+                    guard let self else { return }
+                    parser.ingest(chunk)
+                    if let progress = parser.progress {
+                        if self.syncProgress != progress { self.syncProgress = progress }
+                        if self.syncPhaseDescription != "Transferring files…" {
+                            self.syncPhaseDescription = "Transferring files…"
+                        }
+                    } else if let scanned = parser.scannedFileCount {
+                        self.syncPhaseDescription = "Scanning files (\(scanned) found)…"
+                    }
+                    if let file = parser.currentTransferFile, self.currentTransferFile != file {
+                        self.currentTransferFile = file
+                    }
                 }
-                let result = cancelled ? "Sync cancelled by user.\n" + output : output
-                self.addLog(taskId: task.id, result: result, success: exitCode == 0 && !cancelled)
-                self.saveTasks()
-                self.runningTaskID = nil
-                self.runningProcess = nil
-                self.runStartedAt = nil
-                self.isStopping = false
+            ) { [weak self] _, exitCode in
+                guard let self else { return }
+                self.runningProcesses.removeValue(forKey: processKey)
+                parser.finish()
+                let output = Self.combineSections(prefixNotes + [parser.formattedOutput])
+                self.finishRun(taskId: task.id, output: output, exitCode: exitCode)
             }
+            runningProcesses[processKey] = process
         } catch {
-            if let index = tasks.firstIndex(where: { $0.id == task.id }) {
-                tasks[index].lastSyncDate = Date()
-                tasks[index].lastSyncStatus = "error"
-            }
-            addLog(taskId: task.id, result: error.localizedDescription, success: false)
-            saveTasks()
-            runningTaskID = nil
-            runStartedAt = nil
+            finishRun(taskId: task.id, output: Self.combineSections(prefixNotes + [error.localizedDescription]), exitCode: 1)
         }
     }
 
+    private func runParallelSync(task: SyncTask) async {
+        let engine = activeRsyncEngine
+        var notes: [String] = []
+
+        // Attempt optional SSH ControlMaster when legacy SSH endpoint is used without custom -e.
+        let tokens = task.arguments.split(whereSeparator: \.isWhitespace)
+        let hasCustomRsh = tokens.contains("-e") || tokens.contains { $0.hasPrefix("--rsh") }
+        let sshTarget = hasCustomRsh ? nil : (SSHControlMaster.legacySSHTarget(from: task.source) ?? SSHControlMaster.legacySSHTarget(from: task.destination))
+        if let sshTarget {
+            syncPhaseDescription = "Opening shared SSH connection…"
+            activeControlMaster = await SSHControlMaster.start(
+                target: sshTarget,
+                baseSSHArgs: ["-o StrictHostKeyChecking=accept-new", "-o BatchMode=yes"]
+            )
+            if isStopping {
+                finishRun(taskId: task.id, output: "Sync cancelled by user.", exitCode: 1)
+                return
+            }
+        }
+        let socketPath = activeControlMaster?.socketPath
+
+        // Phase 1: Discovery dry-run
+        syncPhaseDescription = "Scanning files…"
+        let discoveryArgs = ParallelSyncPlanner.discoveryArguments(from: task.arguments)
+        let discoveryCommand = buildRsyncCommand(
+            for: task,
+            arguments: discoveryArgs,
+            controlSocketPath: socketPath
+        )
+        let discoveryResult = await runTrackedCommand(discoveryCommand) { [weak self] _ in
+            guard let self else { return }
+            if self.syncPhaseDescription == nil {
+                self.syncPhaseDescription = "Scanning files…"
+            }
+        }
+
+        if isStopping || discoveryResult.exitCode != 0 {
+            let output = Self.combineSections(notes + [discoveryResult.output])
+            finishRun(taskId: task.id, output: output, exitCode: discoveryResult.exitCode)
+            return
+        }
+
+        let plan = ParallelSyncPlanner.parseDiscoveryOutput(
+            discoveryResult.output,
+            source: task.source,
+            destination: task.destination,
+            arguments: task.arguments
+        )
+
+        if plan.transferFiles.isEmpty && plan.directoriesToCreate.isEmpty && !plan.needsFinalizationPass {
+            let output = Self.combineSections(notes + ["Already up to date."])
+            finishRun(taskId: task.id, output: output, exitCode: 0)
+            return
+        }
+
+        if plan.transferFiles.count <= 1 {
+            runSingleStreamSync(task: task, controlSocketPath: socketPath, prefixNotes: notes)
+            return
+        }
+
+        var logSections = notes
+        var tempFiles: [URL] = []
+        defer {
+            for url in tempFiles {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        // Pre-create new directories before parallel workers run.
+        if !plan.directoriesToCreate.isEmpty {
+            syncPhaseDescription = "Creating \(plan.directoriesToCreate.count) directories…"
+            do {
+                let dirsFile = try ParallelSyncPlanner.writeFilesFromTempFile(plan.directoriesToCreate)
+                tempFiles.append(dirsFile)
+                let dirsArgs = "\(ParallelSyncPlanner.workerArguments(from: task.arguments)) --files-from=\(ShellHelper.quote(dirsFile.path)) -0 --dirs --no-recursive"
+                let dirsCommand = buildRsyncCommand(
+                    for: task,
+                    arguments: dirsArgs,
+                    source: plan.workerSource,
+                    destination: plan.workerDestination,
+                    controlSocketPath: socketPath
+                )
+                let dirsResult = await runTrackedCommand(dirsCommand)
+                if isStopping || dirsResult.exitCode != 0 {
+                    logSections.append(dirsResult.output)
+                    finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: dirsResult.exitCode)
+                    return
+                }
+            } catch {
+                logSections.append(error.localizedDescription)
+                finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: 1)
+                return
+            }
+        }
+
+        // Phase 2: LPT size-balanced parallel workers
+        let buckets = ParallelSyncPlanner.partitionFiles(plan.transferFiles, workerCount: task.parallelTransfers)
+        let totalFiles = plan.transferFiles.count
+        let totalBytes = plan.transferFiles.reduce(Int64(0)) { $0 + $1.size }
+        let baseWorkerArgs = RsyncProgressParser.decorateArguments(
+            ParallelSyncPlanner.workerArguments(from: task.arguments),
+            engine: engine,
+            forParallelWorker: true
+        )
+
+        activeWorkerCount = buckets.count
+        syncProgress = 0.0
+        syncPhaseDescription = "\(buckets.count) parallel workers (0 / \(totalFiles) files)"
+
+        let workerResults = await runWorkersConcurrently(
+            task: task,
+            buckets: buckets,
+            baseWorkerArgs: baseWorkerArgs,
+            workerSource: plan.workerSource,
+            workerDestination: plan.workerDestination,
+            controlSocketPath: socketPath,
+            totalFiles: totalFiles,
+            totalBytes: totalBytes,
+            tempFiles: &tempFiles
+        )
+        activeWorkerCount = 0
+
+        for (index, result) in workerResults.enumerated() {
+            if !result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                logSections.append("=== Worker \(index + 1) ===\n\(result.output)")
+            }
+        }
+
+        if let failure = workerResults.first(where: { $0.exitCode != 0 }) {
+            finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: failure.exitCode)
+            return
+        }
+        if isStopping {
+            finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: 1)
+            return
+        }
+
+        // Phase 3: Finalization sweep for metadata, symlinks, and --delete
+        if plan.needsFinalizationPass {
+            syncPhaseDescription = "Finalizing metadata & deletions…"
+            let sweepCommand = buildRsyncCommand(
+                for: task,
+                arguments: task.arguments,
+                controlSocketPath: socketPath
+            )
+            let sweepResult = await runTrackedCommand(sweepCommand)
+            if !sweepResult.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                logSections.append("=== Finalize ===\n\(sweepResult.output)")
+            }
+            finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: sweepResult.exitCode)
+            return
+        }
+
+        finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: 0)
+    }
+
+    private func runWorkersConcurrently(
+        task: SyncTask,
+        buckets: [[ParallelTransferFile]],
+        baseWorkerArgs: String,
+        workerSource: String,
+        workerDestination: String,
+        controlSocketPath: String?,
+        totalFiles: Int,
+        totalBytes: Int64,
+        tempFiles: inout [URL]
+    ) async -> [(output: String, exitCode: Int32)] {
+        var prepared: [(command: String, fileURL: URL)] = []
+        for bucket in buckets {
+            do {
+                let fileURL = try ParallelSyncPlanner.writeFilesFromTempFile(bucket.map(\.relativePath))
+                tempFiles.append(fileURL)
+                let workerArgs = "\(baseWorkerArgs) --files-from=\(ShellHelper.quote(fileURL.path)) -0"
+                let command = buildRsyncCommand(
+                    for: task,
+                    arguments: workerArgs,
+                    source: workerSource,
+                    destination: workerDestination,
+                    controlSocketPath: controlSocketPath
+                )
+                prepared.append((command, fileURL))
+            } catch {
+                return [(error.localizedDescription, 1)]
+            }
+        }
+
+        var parsers = Array(repeating: RsyncProgressParser(mode: .openrsync), count: prepared.count)
+        var results = Array(repeating: (output: "", exitCode: Int32(0)), count: prepared.count)
+        var remaining = prepared.count
+        var activeCount = prepared.count
+        var failed = false
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            for idx in prepared.indices {
+                let key = UUID()
+                let entry = prepared[idx]
+                do {
+                    let process = try ShellHelper.startCommand(
+                        entry.command,
+                        onOutput: { [weak self] chunk in
+                            guard let self else { return }
+                            parsers[idx].ingest(chunk)
+                            let completedFiles = min(totalFiles, parsers.reduce(0) { $0 + $1.completedFileCount })
+                            let transferredBytes = parsers.reduce(Int64(0)) { $0 + $1.completedFileBytes + $1.currentFileBytesTransferred }
+                            let fraction: Double
+                            if totalBytes > 0 {
+                                fraction = min(1.0, Double(transferredBytes) / Double(totalBytes))
+                            } else {
+                                fraction = totalFiles > 0 ? min(1.0, Double(completedFiles) / Double(totalFiles)) : 0.0
+                            }
+                            if self.syncProgress != fraction { self.syncProgress = fraction }
+                            self.syncPhaseDescription = "\(activeCount) parallel workers (\(completedFiles) / \(totalFiles) files)"
+                            if let file = parsers[idx].currentTransferFile, self.currentTransferFile != file {
+                                self.currentTransferFile = file
+                            }
+                        }
+                    ) { [weak self] _, exitCode in
+                        guard let self else { return }
+                        self.runningProcesses.removeValue(forKey: key)
+                        parsers[idx].finish()
+                        results[idx] = (parsers[idx].formattedOutput, exitCode)
+                        activeCount = max(0, activeCount - 1)
+                        self.activeWorkerCount = activeCount
+                        if exitCode != 0 && !failed {
+                            failed = true
+                            for other in self.runningProcesses.values where other.isRunning {
+                                other.terminate()
+                            }
+                        }
+                        remaining -= 1
+                        if remaining == 0 {
+                            continuation.resume()
+                        }
+                    }
+                    self.runningProcesses[key] = process
+                } catch {
+                    results[idx] = (error.localizedDescription, 1)
+                    failed = true
+                    activeCount = max(0, activeCount - 1)
+                    remaining -= 1
+                    if remaining == 0 {
+                        continuation.resume()
+                    }
+                }
+            }
+        }
+
+        return results
+    }
+
+    private func runTrackedCommand(
+        _ command: String,
+        onOutput: (@MainActor (String) -> Void)? = nil
+    ) async -> (output: String, exitCode: Int32) {
+        let key = UUID()
+        return await withCheckedContinuation { continuation in
+            do {
+                let process = try ShellHelper.startCommand(command, onOutput: onOutput) { [weak self] output, exitCode in
+                    self?.runningProcesses.removeValue(forKey: key)
+                    continuation.resume(returning: (output, exitCode))
+                }
+                runningProcesses[key] = process
+            } catch {
+                continuation.resume(returning: (error.localizedDescription, 1))
+            }
+        }
+    }
+
+    private func finishRun(taskId: UUID, output: String, exitCode: Int32) {
+        let cancelled = isStopping
+        let status = cancelled ? "cancelled" : (exitCode == 0 ? "success" : "error")
+        if let index = tasks.firstIndex(where: { $0.id == taskId }) {
+            tasks[index].lastSyncDate = Date()
+            tasks[index].lastSyncStatus = status
+            if selectedTask?.id == taskId {
+                selectedTask = tasks[index]
+            }
+        }
+        let result = cancelled ? "Sync cancelled by user.\n" + output : output
+        addLog(taskId: taskId, result: result, success: exitCode == 0 && !cancelled)
+        saveTasks()
+        activeControlMaster?.close()
+        activeControlMaster = nil
+        runningProcesses.removeAll()
+        runningTaskID = nil
+        runStartedAt = nil
+        isStopping = false
+        syncProgress = nil
+        currentTransferFile = nil
+        syncPhaseDescription = nil
+        activeWorkerCount = 0
+    }
+
+    private static func combineSections(_ sections: [String]) -> String {
+        sections
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+    }
+
     func stopSync() {
-        guard let process = runningProcess, process.isRunning else { return }
+        guard runningTaskID != nil else { return }
         isStopping = true
-        process.terminate()
+        for process in runningProcesses.values where process.isRunning {
+            process.terminate()
+        }
+        activeControlMaster?.close()
     }
 
     func saveTasks() {
@@ -154,6 +533,4 @@ class SyncTaskViewModel: ObservableObject {
         logs.append(newLog)
         saveLogs()
     }
-    
-    
 }

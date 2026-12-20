@@ -8,6 +8,13 @@
 import Foundation
 
 struct SyncTask: Identifiable, Codable, Equatable {
+    static let maxParallelTransfers = 8
+    static let parallelTransferOptions = [1, 2, 4, 6, 8]
+
+    static func clampedParallelTransfers(_ value: Int) -> Int {
+        min(max(value, 1), maxParallelTransfers)
+    }
+
     let id: UUID
     var name: String
     var arguments: String
@@ -16,9 +23,10 @@ struct SyncTask: Identifiable, Codable, Equatable {
     var lastSyncDate: Date?
     var lastSyncStatus: String?
     var isActive: Bool
+    var parallelTransfers: Int
     
     enum CodingKeys: String, CodingKey {
-        case id, name, arguments, source, destination, lastSyncDate, lastSyncStatus, isActive
+        case id, name, arguments, source, destination, lastSyncDate, lastSyncStatus, isActive, parallelTransfers
     }
     
     init(from decoder: Decoder) throws {
@@ -31,6 +39,7 @@ struct SyncTask: Identifiable, Codable, Equatable {
         self.lastSyncDate = try container.decodeIfPresent(Date.self, forKey: .lastSyncDate)
         self.lastSyncStatus = try container.decodeIfPresent(String.self, forKey: .lastSyncStatus)
         self.isActive = try container.decode(Bool.self, forKey: .isActive)
+        self.parallelTransfers = Self.clampedParallelTransfers(try container.decodeIfPresent(Int.self, forKey: .parallelTransfers) ?? 1)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -43,9 +52,10 @@ struct SyncTask: Identifiable, Codable, Equatable {
         try container.encode(lastSyncDate, forKey: .lastSyncDate)
         try container.encode(lastSyncStatus, forKey: .lastSyncStatus)
         try container.encode(isActive, forKey: .isActive)
+        try container.encode(parallelTransfers, forKey: .parallelTransfers)
     }
     
-    init(id: UUID, name: String, arguments: String, source: String, destination: String, lastSyncDate: Date?, lastSyncStatus: String?, isActive: Bool) {
+    init(id: UUID, name: String, arguments: String, source: String, destination: String, lastSyncDate: Date?, lastSyncStatus: String?, isActive: Bool, parallelTransfers: Int = 1) {
             self.id = id
             self.name = name
             self.arguments = arguments
@@ -54,5 +64,6 @@ struct SyncTask: Identifiable, Codable, Equatable {
             self.lastSyncDate = lastSyncDate
             self.lastSyncStatus = lastSyncStatus
             self.isActive = isActive
+            self.parallelTransfers = Self.clampedParallelTransfers(parallelTransfers)
         }
 }
