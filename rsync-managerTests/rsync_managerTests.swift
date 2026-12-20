@@ -151,6 +151,49 @@ struct rsync_managerTests {
         #expect(RsyncProgressParser.decorateArguments("-av", engine: gnuEngine, forParallelWorker: true) == "--progress -av")
     }
 
+    @Test func progressParserHandlesGNUWorkerConsideredCountsAndAggregation() {
+        var worker1 = RsyncProgressParser(mode: .openrsync)
+        worker1.ingest("receiving file list ... \n 0 files...\r43,290 files to consider\n")
+        #expect(worker1.totalConsideredFiles == 43_290)
+        #expect(worker1.scannedFileCount == 43_290)
+        #expect(worker1.currentTransferFile == nil)
+        #expect(worker1.formattedOutput == "receiving file list ... \n")
+
+        var worker2 = RsyncProgressParser(mode: .openrsync)
+        worker2.ingest(" 0 files...\r43,290 files to consider\n")
+
+        let scanning = RsyncProgressParser.aggregateParallelProgress(
+            parsers: [worker1, worker2],
+            bucketCounts: [100, 100]
+        )
+        #expect(!scanning.hasStartedTransfer)
+        #expect(scanning.progress == nil)
+        #expect(scanning.scannedFiles == 86_580)
+        #expect(scanning.totalFiles == 86_580)
+
+        worker1.ingest("a.txt\n         10,000B 100%    1.00MB/s    0:00:00 (xfr#1, to-chk=33290/43290)\r         10,000B 100%    1.00MB/s    0:00:00 (xfr#1, to-chk=33290/43290)\n")
+        #expect(worker1.completedFileBytes == 10_000)
+        #expect(worker1.completedFileCount == 1)
+        #expect(worker1.completedCheckCount == 10_000)
+
+        worker2.ingest("b.txt\n         20,000B 100%    2.00MB/s    0:00:00 (xfr#1, to-chk=10000/43290)\n")
+        let midpoint = RsyncProgressParser.aggregateParallelProgress(
+            parsers: [worker1, worker2],
+            bucketCounts: [100, 100]
+        )
+        #expect(midpoint.hasStartedTransfer)
+        #expect(midpoint.totalFiles == 86_580)
+        #expect(midpoint.progress == 0.5)
+
+        worker1.markWorkerFinished(fallbackTotal: 100)
+        worker2.markWorkerFinished(fallbackTotal: 100)
+        let done = RsyncProgressParser.aggregateParallelProgress(
+            parsers: [worker1, worker2],
+            bucketCounts: [100, 100]
+        )
+        #expect(done.progress == 1.0)
+    }
+
     @Test func parallelPlannerParsesDiscoveryAndBalancesBuckets() {
         #expect(ParallelSyncPlanner.canUseParallelTransfers(arguments: "-av --delete"))
         #expect(!ParallelSyncPlanner.canUseParallelTransfers(arguments: "-av --dry-run"))
@@ -392,6 +435,7 @@ struct rsync_managerTests {
         #expect(model.syncProgress == nil)
         #expect(model.logs.count == 1)
         #expect(model.logs.last?.success == true)
+        #expect(model.logs.last?.result.contains("=== Worker") == false)
         #expect(model.tasks.first?.lastSyncStatus == "success")
         #expect(try String(contentsOf: destination.appendingPathComponent("it's file 0.txt"), encoding: .utf8) == "payload-0")
         #expect(try String(contentsOf: destination.appendingPathComponent("nested dir/file_1.txt"), encoding: .utf8) == "payload-1")

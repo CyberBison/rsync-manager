@@ -348,8 +348,8 @@ class SyncTaskViewModel: ObservableObject {
         )
 
         activeWorkerCount = buckets.count
-        syncProgress = 0.0
-        syncPhaseDescription = nil
+        syncProgress = nil
+        syncPhaseDescription = "Scanning files…"
 
         let workerResults = await runWorkersConcurrently(
             task: task,
@@ -363,9 +363,10 @@ class SyncTaskViewModel: ObservableObject {
         )
         activeWorkerCount = 0
 
-        for (index, result) in workerResults.enumerated() {
-            if !result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                logSections.append("=== Worker \(index + 1) ===\n\(result.output)")
+        for result in workerResults {
+            let trimmed = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                logSections.append(trimmed)
             }
         }
 
@@ -433,6 +434,7 @@ class SyncTaskViewModel: ObservableObject {
             prepared.append((command, currentDirectoryURL, inputData))
         }
 
+        let bucketCounts = buckets.map(\.count)
         var parsers = Array(repeating: RsyncProgressParser(mode: .openrsync), count: prepared.count)
         var results = Array(repeating: (output: "", exitCode: Int32(0)), count: prepared.count)
         var remaining = prepared.count
@@ -451,26 +453,39 @@ class SyncTaskViewModel: ObservableObject {
                         onOutput: { [weak self] chunk in
                             guard let self else { return }
                             parsers[idx].ingest(chunk)
-                            let completedFiles = min(totalFiles, parsers.reduce(0) { $0 + $1.completedFileCount })
-                            let transferredBytes = parsers.reduce(Int64(0)) { $0 + $1.completedFileBytes + $1.currentFileBytesTransferred }
-                            let fraction: Double
-                            if totalBytes > 0 {
-                                fraction = min(1.0, Double(transferredBytes) / Double(totalBytes))
-                            } else {
-                                fraction = totalFiles > 0 ? min(1.0, Double(completedFiles) / Double(totalFiles)) : 0.0
-                            }
-                            if self.syncProgress != fraction { self.syncProgress = fraction }
-                            if self.syncPhaseDescription != nil {
-                                self.syncPhaseDescription = nil
-                            }
-                            if let file = parsers[idx].currentTransferFile, self.currentTransferFile != file {
-                                self.currentTransferFile = file
+                            let agg = RsyncProgressParser.aggregateParallelProgress(
+                                parsers: parsers,
+                                bucketCounts: bucketCounts
+                            )
+                            if agg.hasStartedTransfer {
+                                if self.syncProgress != agg.progress { self.syncProgress = agg.progress }
+                                if self.syncPhaseDescription != nil {
+                                    self.syncPhaseDescription = nil
+                                }
+                                if let file = parsers[idx].currentTransferFile, self.currentTransferFile != file {
+                                    self.currentTransferFile = file
+                                }
+                            } else if agg.scannedFiles > 0 {
+                                if self.syncProgress != nil { self.syncProgress = nil }
+                                let displayTotal = max(agg.totalFiles, agg.scannedFiles)
+                                let phase = "Scanning files (\(agg.scannedFiles.formatted()) / \(displayTotal.formatted()))…"
+                                if self.syncPhaseDescription != phase {
+                                    self.syncPhaseDescription = phase
+                                }
                             }
                         }
                     ) { [weak self] _, exitCode in
                         guard let self else { return }
                         self.runningProcesses.removeValue(forKey: key)
                         parsers[idx].finish()
+                        if exitCode == 0 {
+                            parsers[idx].markWorkerFinished(fallbackTotal: bucketCounts[idx])
+                            let agg = RsyncProgressParser.aggregateParallelProgress(
+                                parsers: parsers,
+                                bucketCounts: bucketCounts
+                            )
+                            if self.syncProgress != agg.progress { self.syncProgress = agg.progress }
+                        }
                         results[idx] = (parsers[idx].formattedOutput, exitCode)
                         activeCount = max(0, activeCount - 1)
                         self.activeWorkerCount = activeCount

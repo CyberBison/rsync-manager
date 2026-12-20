@@ -9,6 +9,10 @@ struct RsyncProgressParser {
     let mode: RsyncProgressMode
     private(set) var progress: Double?
     private(set) var scannedFileCount: Int?
+    private(set) var totalConsideredFiles: Int?
+    private(set) var completedCheckCount: Int = 0
+    private(set) var currentFileFraction: Double = 0.0
+    private(set) var hasStartedTransfer: Bool = false
     private(set) var currentTransferFile: String?
     private(set) var currentFileBytesTransferred: Int64 = 0
     private(set) var completedFileBytes: Int64 = 0
@@ -17,6 +21,7 @@ struct RsyncProgressParser {
 
     private var totalEntries: Int?
     private var completedEntries = 0
+    private var lastRecordedXferCount: Int?
     private var currentSegment = ""
     private var pendingCarriageReturn = false
 
@@ -53,12 +58,45 @@ struct RsyncProgressParser {
         pendingCarriageReturn = false
     }
 
+    mutating func markWorkerFinished(fallbackTotal: Int) {
+        hasStartedTransfer = true
+        currentFileFraction = 0.0
+        let finalTotal = max(totalConsideredFiles ?? 0, totalEntries ?? 0, fallbackTotal)
+        totalConsideredFiles = finalTotal
+        completedEntries = max(completedEntries, finalTotal)
+        completedCheckCount = completedEntries
+        progress = 1.0
+    }
+
+    static func aggregateParallelProgress(
+        parsers: [RsyncProgressParser],
+        bucketCounts: [Int]
+    ) -> (progress: Double?, scannedFiles: Int, totalFiles: Int, hasStartedTransfer: Bool) {
+        let totalFiles = zip(parsers, bucketCounts).reduce(0) { acc, pair in
+            acc + max(pair.0.totalConsideredFiles ?? 0, pair.1)
+        }
+        let scannedFiles = parsers.reduce(0) { acc, parser in
+            acc + (parser.scannedFileCount ?? parser.totalConsideredFiles ?? 0)
+        }
+        let hasStartedTransfer = parsers.contains(where: \.hasStartedTransfer)
+        guard hasStartedTransfer else {
+            return (nil, scannedFiles, totalFiles, false)
+        }
+        let completedWork = zip(parsers, bucketCounts).reduce(0.0) { acc, pair in
+            let workerTotal = max(pair.0.totalConsideredFiles ?? 0, pair.1)
+            let done = min(Double(workerTotal), Double(pair.0.completedCheckCount) + pair.0.currentFileFraction)
+            return acc + done
+        }
+        let fraction = totalFiles > 0 ? min(1.0, completedWork / Double(totalFiles)) : 0.0
+        return (fraction, scannedFiles, totalFiles, true)
+    }
+
     private mutating func appendOutputLine(ending: String) {
         guard !updateTransferProgress(from: currentSegment) else { return }
 
         let trimmed = currentSegment.trimmingCharacters(in: .whitespaces)
-        if mode == .gnuProgress2, let scanned = Self.parseGNUScannedFiles(trimmed) {
-            scannedFileCount = scanned
+        if let scanned = Self.parseGNUScannedFiles(trimmed) {
+            recordScannedFiles(scanned, from: trimmed)
             return
         }
 
@@ -66,6 +104,7 @@ struct RsyncProgressParser {
 
         if let total = Self.parseTransferStarting(trimmed) {
             totalEntries = total
+            totalConsideredFiles = max(totalConsideredFiles ?? 0, total)
             if total <= 1 {
                 progress = 1.0
             } else if progress == nil {
@@ -75,17 +114,25 @@ struct RsyncProgressParser {
                   !trimmed.hasPrefix("sent "),
                   !trimmed.hasPrefix("total size is "),
                   !trimmed.hasPrefix("building file list"),
+                  !trimmed.hasPrefix("receiving file list"),
                   trimmed != "sending incremental file list",
                   trimmed != "receiving incremental file list" {
             currentTransferFile = trimmed
         }
     }
 
+    private mutating func recordScannedFiles(_ count: Int, from trimmed: String) {
+        scannedFileCount = count
+        if trimmed.contains("files to consider") || trimmed.contains("files to check") {
+            totalConsideredFiles = max(totalConsideredFiles ?? 0, count)
+        }
+    }
+
     @discardableResult
     private mutating func updateTransferProgress(from line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if mode == .gnuProgress2, let scanned = Self.parseGNUScannedFiles(trimmed) {
-            scannedFileCount = scanned
+        if let scanned = Self.parseGNUScannedFiles(trimmed) {
+            recordScannedFiles(scanned, from: trimmed)
             return true
         }
 
@@ -98,17 +145,26 @@ struct RsyncProgressParser {
               tokens[2].hasSuffix("B/s"),
               tokens[3].contains(":") else { return false }
 
+        hasStartedTransfer = true
         let parsedBytes = Self.parseByteCount(tokens[0])
 
         switch mode {
         case .gnuProgress2:
             progress = min(1.0, Double(percentage) / 100.0)
+            currentFileFraction = 0.0
             if let parsedBytes {
                 completedFileBytes = parsedBytes
                 currentFileBytesTransferred = 0
             }
             if let xfr = Self.parseXferCount(from: tokens) {
                 completedFileCount = max(completedFileCount, xfr)
+            }
+            if tokens.count > 4, let counter = tokens.last,
+               let (checked, total) = Self.parseCheckCount(counter) {
+                totalEntries = total
+                totalConsideredFiles = max(totalConsideredFiles ?? 0, total)
+                completedEntries = max(completedEntries, min(checked, total))
+                completedCheckCount = completedEntries
             }
             return true
 
@@ -119,18 +175,26 @@ struct RsyncProgressParser {
             if tokens.count > 4, let counter = tokens.last,
                let (checked, total) = Self.parseCheckCount(counter) {
                 totalEntries = total
+                totalConsideredFiles = max(totalConsideredFiles ?? 0, total)
                 let denominator = max(1, total - 1)
                 completedEntries = max(completedEntries, min(checked, denominator))
+                completedCheckCount = max(completedCheckCount, min(checked, total))
+                currentFileFraction = 0.0
                 progress = min(1.0, Double(completedEntries) / Double(denominator))
-                completedFileBytes += currentFileBytesTransferred
-                currentFileBytesTransferred = 0
                 if let xfr = Self.parseXferCount(from: tokens) {
+                    if lastRecordedXferCount != xfr {
+                        completedFileBytes += currentFileBytesTransferred
+                        lastRecordedXferCount = xfr
+                    }
                     completedFileCount = max(completedFileCount, xfr)
                 } else {
+                    completedFileBytes += currentFileBytesTransferred
                     completedFileCount += 1
                 }
+                currentFileBytesTransferred = 0
             } else {
                 let fileFraction = Double(percentage) / 100.0
+                currentFileFraction = fileFraction
                 if let total = totalEntries, total > 1 {
                     progress = min(1.0, (Double(completedEntries) + fileFraction) / Double(total - 1))
                 } else {
