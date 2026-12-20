@@ -6,6 +6,14 @@ enum RsyncProgressMode {
 }
 
 struct RsyncProgressParser {
+    struct TransferSummary: Equatable {
+        var sentBytes: Int64 = 0
+        var receivedBytes: Int64 = 0
+        var totalSizeBytes: Int64 = 0
+        var hasSentReceived: Bool = false
+        var hasTotalSize: Bool = false
+    }
+
     let mode: RsyncProgressMode
     let separatesFileListBanner: Bool
     private(set) var progress: Double?
@@ -16,6 +24,7 @@ struct RsyncProgressParser {
     private(set) var hasStartedTransfer: Bool = false
     private(set) var currentTransferFile: String?
     private(set) var fileListBanner: String?
+    private(set) var transferSummary = TransferSummary()
     private(set) var currentFileBytesTransferred: Int64 = 0
     private(set) var completedFileBytes: Int64 = 0
     private(set) var completedFileCount: Int = 0
@@ -103,12 +112,85 @@ struct RsyncProgressParser {
         return nil
     }
 
-    static func combineWorkerOutputs(banner: String?, outputs: [String]) -> String {
+    static func combineWorkerOutputs(banner: String?, outputs: [String], summary: String? = nil) -> String {
         let bodies = outputs.compactMap { o -> String? in
             let t = o.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? nil : t
         }
-        return ((banner.map { [$0] } ?? []) + bodies).joined(separator: "\n")
+        let mainPart = ((banner.map { [$0] } ?? []) + bodies).joined(separator: "\n")
+        if let summary, !summary.isEmpty {
+            return mainPart.isEmpty ? summary : "\(mainPart)\n\n\(summary)"
+        }
+        return mainPart
+    }
+
+    static func parseSentReceivedLine(_ trimmed: String) -> (sent: Int64, received: Int64)? {
+        guard trimmed.hasPrefix("sent ") else { return nil }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace)
+        guard tokens.count >= 4,
+              let receivedIndex = tokens.firstIndex(of: "received"),
+              receivedIndex + 1 < tokens.count,
+              let sent = parseByteCount(tokens[1]),
+              let received = parseByteCount(tokens[receivedIndex + 1]) else {
+            return nil
+        }
+        return (sent, received)
+    }
+
+    static func parseTotalSizeLine(_ trimmed: String) -> Int64? {
+        let prefix = "total size is "
+        guard trimmed.hasPrefix(prefix) else { return nil }
+        let rest = trimmed.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        guard let firstToken = rest.split(whereSeparator: \.isWhitespace).first else { return nil }
+        return parseByteCount(firstToken)
+    }
+
+    static func formatCombinedSummary(summaries: [TransferSummary], elapsedSeconds: Double) -> String? {
+        var sent: Int64 = 0
+        var received: Int64 = 0
+        var totalSize: Int64 = 0
+        var hasSentReceived = false
+        var hasTotalSize = false
+        for s in summaries {
+            sent += s.sentBytes
+            received += s.receivedBytes
+            totalSize += s.totalSizeBytes
+            if s.hasSentReceived { hasSentReceived = true }
+            if s.hasTotalSize { hasTotalSize = true }
+        }
+        guard hasSentReceived || hasTotalSize else { return nil }
+
+        let posix = Locale(identifier: "en_US_POSIX")
+        let intFormatter = NumberFormatter()
+        intFormatter.locale = posix
+        intFormatter.usesGroupingSeparator = true
+        intFormatter.groupingSeparator = ","
+        intFormatter.maximumFractionDigits = 0
+
+        let decFormatter = NumberFormatter()
+        decFormatter.locale = posix
+        decFormatter.usesGroupingSeparator = true
+        decFormatter.groupingSeparator = ","
+        decFormatter.decimalSeparator = "."
+        decFormatter.minimumFractionDigits = 2
+        decFormatter.maximumFractionDigits = 2
+
+        let intStr: (Int64) -> String = { intFormatter.string(from: NSNumber(value: $0)) ?? "\($0)" }
+        let decStr: (Double) -> String = { decFormatter.string(from: NSNumber(value: $0)) ?? String(format: "%.2f", $0) }
+
+        let effectiveElapsed = max(elapsedSeconds, 0.5)
+        let totalTransferred = sent + received
+        let bytesPerSec = Double(totalTransferred) / effectiveElapsed
+        let speedup = totalTransferred > 0 ? Double(totalSize) / Double(totalTransferred) : 0.0
+
+        var lines: [String] = []
+        if hasSentReceived {
+            lines.append("sent \(intStr(sent)) bytes  received \(intStr(received)) bytes  \(decStr(bytesPerSec)) bytes/sec")
+        }
+        if hasTotalSize {
+            lines.append("total size is \(intStr(totalSize))  speedup is \(decStr(speedup))")
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func scanningPhaseText(scannedFiles: Int) -> String {
@@ -129,6 +211,20 @@ struct RsyncProgressParser {
         if let scanned = Self.parseGNUScannedFiles(trimmed) {
             recordScannedFiles(scanned, from: trimmed)
             return
+        }
+
+        if separatesFileListBanner {
+            if let (sent, received) = Self.parseSentReceivedLine(trimmed) {
+                transferSummary.sentBytes += sent
+                transferSummary.receivedBytes += received
+                transferSummary.hasSentReceived = true
+                return
+            }
+            if let totalSize = Self.parseTotalSizeLine(trimmed) {
+                transferSummary.totalSizeBytes += totalSize
+                transferSummary.hasTotalSize = true
+                return
+            }
         }
 
         formattedOutput += segment + ending
@@ -325,7 +421,7 @@ struct RsyncProgressParser {
             ("G", 1_024 * 1_024 * 1_024),
             ("T", 1_024 * 1_024 * 1_024 * 1_024)
         ]
-        if let last = clean.last, let (_, mult) = multipliers.first(where: { $0.0 == last }) {
+        if let last = clean.last, let (_, mult) = multipliers.first(where: { $0.0 == Character(last.uppercased()) }) {
             let numStr = String(clean.dropLast())
             guard let value = Double(numStr) else { return nil }
             return Int64((value * mult).rounded())

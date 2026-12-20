@@ -439,6 +439,7 @@ class SyncTaskViewModel: ObservableObject {
         var remaining = prepared.count
         var activeCount = prepared.count
         var failed = false
+        let workersStartedAt = Date()
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             for idx in prepared.indices {
@@ -517,9 +518,15 @@ class SyncTaskViewModel: ObservableObject {
             }
         }
 
+        let elapsed = Date().timeIntervalSince(workersStartedAt)
+        let combinedSummary = RsyncProgressParser.formatCombinedSummary(
+            summaries: parsers.map(\.transferSummary),
+            elapsedSeconds: elapsed
+        )
         let combinedOutput = RsyncProgressParser.combineWorkerOutputs(
             banner: parsers.lazy.compactMap(\.fileListBanner).first,
-            outputs: results.map(\.output)
+            outputs: results.map(\.output),
+            summary: combinedSummary
         )
         return (results, combinedOutput)
     }

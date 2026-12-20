@@ -218,6 +218,40 @@ struct rsync_managerTests {
         #expect(RsyncProgressParser.scanningPhaseText(scannedFiles: 86_580) == "Scanning files (\(86_580.formatted()))…")
     }
 
+    @Test func progressParserSumsWorkerTransferSummaries() {
+        var worker1 = RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true)
+        worker1.ingest("a.txt\n\nsent 17,249 bytes  received 1,161 bytes  12,273.33 bytes/sec\ntotal size is 96,278  speedup is 5.23\n")
+        #expect(worker1.formattedOutput == "a.txt\n\n")
+        #expect(worker1.transferSummary == RsyncProgressParser.TransferSummary(
+            sentBytes: 17_249,
+            receivedBytes: 1_161,
+            totalSizeBytes: 96_278,
+            hasSentReceived: true,
+            hasTotalSize: true
+        ))
+
+        var worker2 = RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true)
+        worker2.ingest("b.txt\n\nsent 5123 bytes  received 42 bytes  1012745 bytes/sec\ntotal size is 5000  speedup is 0.97\n")
+        #expect(worker2.formattedOutput == "b.txt\n\n")
+
+        let summary = RsyncProgressParser.formatCombinedSummary(
+            summaries: [worker1.transferSummary, worker2.transferSummary],
+            elapsedSeconds: 2.0
+        )
+        #expect(summary == "sent 22,372 bytes  received 1,203 bytes  11,787.50 bytes/sec\ntotal size is 101,278  speedup is 4.30")
+
+        let combined = RsyncProgressParser.combineWorkerOutputs(
+            banner: "receiving file list ...",
+            outputs: [worker1.formattedOutput, worker2.formattedOutput],
+            summary: summary
+        )
+        #expect(combined == "receiving file list ...\na.txt\nb.txt\n\nsent 22,372 bytes  received 1,203 bytes  11,787.50 bytes/sec\ntotal size is 101,278  speedup is 4.30")
+
+        var defaultParser = RsyncProgressParser(mode: .openrsync)
+        defaultParser.ingest("a.txt\nsent 100 bytes  received 20 bytes  1,200.00 bytes/sec\ntotal size is 100  speedup is 0.83\n")
+        #expect(defaultParser.formattedOutput == "a.txt\nsent 100 bytes  received 20 bytes  1,200.00 bytes/sec\ntotal size is 100  speedup is 0.83\n")
+    }
+
     @Test func parallelPlannerParsesDiscoveryAndBalancesBuckets() {
         #expect(ParallelSyncPlanner.canUseParallelTransfers(arguments: "-av --delete"))
         #expect(!ParallelSyncPlanner.canUseParallelTransfers(arguments: "-av --dry-run"))
@@ -462,6 +496,9 @@ struct rsync_managerTests {
         let result = model.logs.last?.result ?? ""
         #expect(result.contains("=== Worker") == false)
         #expect(result.components(separatedBy: "building file list").count <= 2)
+        let workerPart = result.components(separatedBy: "=== Finalize ===").first ?? result
+        #expect(workerPart.components(separatedBy: "sent ").count == 2)
+        #expect(workerPart.components(separatedBy: "total size is ").count == 2)
         #expect(model.tasks.first?.lastSyncStatus == "success")
         #expect(try String(contentsOf: destination.appendingPathComponent("it's file 0.txt"), encoding: .utf8) == "payload-0")
         #expect(try String(contentsOf: destination.appendingPathComponent("nested dir/file_1.txt"), encoding: .utf8) == "payload-1")
