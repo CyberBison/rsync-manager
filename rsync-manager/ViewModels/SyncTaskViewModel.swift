@@ -221,8 +221,8 @@ class SyncTaskViewModel: ObservableObject {
                     parser.ingest(chunk)
                     if let progress = parser.progress {
                         if self.syncProgress != progress { self.syncProgress = progress }
-                        if self.syncPhaseDescription != "Transferring files…" {
-                            self.syncPhaseDescription = "Transferring files…"
+                        if self.syncPhaseDescription != nil {
+                            self.syncPhaseDescription = nil
                         }
                     } else if let scanned = parser.scannedFileCount {
                         self.syncPhaseDescription = "Scanning files (\(scanned) found)…"
@@ -362,7 +362,7 @@ class SyncTaskViewModel: ObservableObject {
 
         activeWorkerCount = buckets.count
         syncProgress = 0.0
-        syncPhaseDescription = "\(buckets.count) parallel workers (0 / \(totalFiles) files)"
+        syncPhaseDescription = nil
 
         let workerResults = await runWorkersConcurrently(
             task: task,
@@ -394,6 +394,7 @@ class SyncTaskViewModel: ObservableObject {
 
         // Phase 3: Finalization sweep for metadata, symlinks, and --delete
         if plan.needsFinalizationPass {
+            currentTransferFile = nil
             syncPhaseDescription = "Finalizing metadata & deletions…"
             let (sweepDestination, sweepCwd) = resolveGNU3LocalDestination(
                 source: task.source,
@@ -478,7 +479,9 @@ class SyncTaskViewModel: ObservableObject {
                                 fraction = totalFiles > 0 ? min(1.0, Double(completedFiles) / Double(totalFiles)) : 0.0
                             }
                             if self.syncProgress != fraction { self.syncProgress = fraction }
-                            self.syncPhaseDescription = "\(activeCount) parallel workers (\(completedFiles) / \(totalFiles) files)"
+                            if self.syncPhaseDescription != nil {
+                                self.syncPhaseDescription = nil
+                            }
                             if let file = parsers[idx].currentTransferFile, self.currentTransferFile != file {
                                 self.currentTransferFile = file
                             }

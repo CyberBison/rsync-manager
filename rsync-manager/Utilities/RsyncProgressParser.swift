@@ -218,8 +218,12 @@ struct RsyncProgressParser {
     }
 
     private static func parseByteCount(_ token: Substring) -> Int64? {
-        let clean = token.replacingOccurrences(of: ",", with: "")
+        var clean = token.replacingOccurrences(of: ",", with: "")
         guard !clean.isEmpty else { return nil }
+        if clean.hasSuffix("B") {
+            clean.removeLast()
+            guard !clean.isEmpty else { return nil }
+        }
         let multipliers: [(Character, Double)] = [
             ("K", 1_024),
             ("M", 1_024 * 1_024),

@@ -128,6 +128,12 @@ struct rsync_managerTests {
         gnu.finish()
         #expect(gnu.formattedOutput == "docs/notes.txt\n")
 
+        var gnu35 = RsyncProgressParser(mode: .gnuProgress2)
+        gnu35.ingest("         10,000B  50%       0B/s    0:00:00 (xfr#1, to-chk=2/4)\r")
+        #expect(gnu35.progress == 0.5)
+        #expect(gnu35.completedFileBytes == 10_000)
+        #expect(gnu35.completedFileCount == 1)
+
         var open = RsyncProgressParser(mode: .openrsync)
         open.ingest("Transfer starting: 3 files\nfile1.txt\n 32768 50% 32.00KB/s 00:00:01\r")
         #expect(open.currentTransferFile == "file1.txt")

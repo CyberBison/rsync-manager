@@ -84,19 +84,18 @@ struct JobDetailView: View {
                             ProgressView()
                                 .progressViewStyle(.linear)
                         }
-                        if let phase = viewModel.syncPhaseDescription {
-                            Text(phase)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
                         if let file = viewModel.currentTransferFile {
                             Text(file)
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                        } else if viewModel.syncPhaseDescription == nil {
-                            Text("Rsync is running. Output is saved to History when finished.")
+                        } else if let phase = viewModel.syncPhaseDescription {
+                            Text(phase)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Rsync is transferring files. Output will be available in History when the run finishes.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                         Button("Stop Sync", systemImage: "stop.fill") { viewModel.stopSync() }
