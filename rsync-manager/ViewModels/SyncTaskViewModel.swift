@@ -311,41 +311,28 @@ class SyncTaskViewModel: ObservableObject {
         }
 
         var logSections = notes
-        var tempFiles: [URL] = []
-        defer {
-            for url in tempFiles {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
 
         // Pre-create new directories before parallel workers run.
         if !plan.directoriesToCreate.isEmpty {
             syncPhaseDescription = "Creating \(plan.directoriesToCreate.count) directories…"
-            do {
-                let dirsFile = try ParallelSyncPlanner.writeFilesFromTempFile(plan.directoriesToCreate)
-                tempFiles.append(dirsFile)
-                let dirsArgs = "\(ParallelSyncPlanner.workerArguments(from: task.arguments)) --files-from=\(ShellHelper.quote(dirsFile.path)) -0 --dirs --no-recursive"
-                let (dirsDestination, dirsCwd) = resolveGNU3LocalDestination(
-                    source: plan.workerSource,
-                    destination: plan.workerDestination,
-                    arguments: dirsArgs
-                )
-                let dirsCommand = buildRsyncCommand(
-                    for: task,
-                    arguments: dirsArgs,
-                    source: plan.workerSource,
-                    destination: dirsDestination,
-                    controlSocketPath: socketPath
-                )
-                let dirsResult = await runTrackedCommand(dirsCommand, currentDirectoryURL: dirsCwd)
-                if isStopping || dirsResult.exitCode != 0 {
-                    logSections.append(dirsResult.output)
-                    finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: dirsResult.exitCode)
-                    return
-                }
-            } catch {
-                logSections.append(error.localizedDescription)
-                finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: 1)
+            let dirsInput = ParallelSyncPlanner.filesFromInputData(plan.directoriesToCreate)
+            let dirsArgs = "\(ParallelSyncPlanner.workerArguments(from: task.arguments)) --files-from=- -0 --dirs --no-recursive"
+            let (dirsDestination, dirsCwd) = resolveGNU3LocalDestination(
+                source: plan.workerSource,
+                destination: plan.workerDestination,
+                arguments: dirsArgs
+            )
+            let dirsCommand = buildRsyncCommand(
+                for: task,
+                arguments: dirsArgs,
+                source: plan.workerSource,
+                destination: dirsDestination,
+                controlSocketPath: socketPath
+            )
+            let dirsResult = await runTrackedCommand(dirsCommand, currentDirectoryURL: dirsCwd, standardInputData: dirsInput)
+            if isStopping || dirsResult.exitCode != 0 {
+                logSections.append(dirsResult.output)
+                finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: dirsResult.exitCode)
                 return
             }
         }
@@ -372,8 +359,7 @@ class SyncTaskViewModel: ObservableObject {
             workerDestination: plan.workerDestination,
             controlSocketPath: socketPath,
             totalFiles: totalFiles,
-            totalBytes: totalBytes,
-            tempFiles: &tempFiles
+            totalBytes: totalBytes
         )
         activeWorkerCount = 0
 
@@ -426,31 +412,25 @@ class SyncTaskViewModel: ObservableObject {
         workerDestination: String,
         controlSocketPath: String?,
         totalFiles: Int,
-        totalBytes: Int64,
-        tempFiles: inout [URL]
+        totalBytes: Int64
     ) async -> [(output: String, exitCode: Int32)] {
-        var prepared: [(command: String, currentDirectoryURL: URL?, fileURL: URL)] = []
+        var prepared: [(command: String, currentDirectoryURL: URL?, inputData: Data)] = []
         for bucket in buckets {
-            do {
-                let fileURL = try ParallelSyncPlanner.writeFilesFromTempFile(bucket.map(\.relativePath))
-                tempFiles.append(fileURL)
-                let workerArgs = "\(baseWorkerArgs) --files-from=\(ShellHelper.quote(fileURL.path)) -0"
-                let (effectiveDestination, currentDirectoryURL) = resolveGNU3LocalDestination(
-                    source: workerSource,
-                    destination: workerDestination,
-                    arguments: workerArgs
-                )
-                let command = buildRsyncCommand(
-                    for: task,
-                    arguments: workerArgs,
-                    source: workerSource,
-                    destination: effectiveDestination,
-                    controlSocketPath: controlSocketPath
-                )
-                prepared.append((command, currentDirectoryURL, fileURL))
-            } catch {
-                return [(error.localizedDescription, 1)]
-            }
+            let inputData = ParallelSyncPlanner.filesFromInputData(bucket.map(\.relativePath))
+            let workerArgs = "\(baseWorkerArgs) --files-from=- -0"
+            let (effectiveDestination, currentDirectoryURL) = resolveGNU3LocalDestination(
+                source: workerSource,
+                destination: workerDestination,
+                arguments: workerArgs
+            )
+            let command = buildRsyncCommand(
+                for: task,
+                arguments: workerArgs,
+                source: workerSource,
+                destination: effectiveDestination,
+                controlSocketPath: controlSocketPath
+            )
+            prepared.append((command, currentDirectoryURL, inputData))
         }
 
         var parsers = Array(repeating: RsyncProgressParser(mode: .openrsync), count: prepared.count)
@@ -467,6 +447,7 @@ class SyncTaskViewModel: ObservableObject {
                     let process = try ShellHelper.startCommand(
                         entry.command,
                         currentDirectoryURL: entry.currentDirectoryURL,
+                        standardInputData: entry.inputData,
                         onOutput: { [weak self] chunk in
                             guard let self else { return }
                             parsers[idx].ingest(chunk)
@@ -523,6 +504,7 @@ class SyncTaskViewModel: ObservableObject {
     private func runTrackedCommand(
         _ command: String,
         currentDirectoryURL: URL? = nil,
+        standardInputData: Data? = nil,
         onOutput: (@MainActor (String) -> Void)? = nil
     ) async -> (output: String, exitCode: Int32) {
         let key = UUID()
@@ -531,6 +513,7 @@ class SyncTaskViewModel: ObservableObject {
                 let process = try ShellHelper.startCommand(
                     command,
                     currentDirectoryURL: currentDirectoryURL,
+                    standardInputData: standardInputData,
                     onOutput: onOutput
                 ) { [weak self] output, exitCode in
                     self?.runningProcesses.removeValue(forKey: key)

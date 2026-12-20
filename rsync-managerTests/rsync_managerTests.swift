@@ -200,6 +200,71 @@ struct rsync_managerTests {
         #expect(buckets[2].count == 2)
     }
 
+    @Test func parallelPlannerBuildsNulDelimitedStdinData() {
+        #expect(ParallelSyncPlanner.filesFromInputData([]).isEmpty)
+        let data = ParallelSyncPlanner.filesFromInputData(["a.txt", "sub dir/it's b.txt"])
+        #expect(data == Data("a.txt\0sub dir/it's b.txt\0".utf8))
+    }
+
+    @MainActor @Test func startCommandStreamsStandardInputData() async throws {
+        let payload = Data("hello\0sub dir/it's b.txt\0".utf8)
+        let result: (String, Int32) = try await withCheckedThrowingContinuation { continuation in
+            do {
+                _ = try ShellHelper.startCommand("cat", standardInputData: payload) { output, status in
+                    continuation.resume(returning: (output, status))
+                }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+        #expect(result.1 == 0)
+        #expect(result.0 == "hello\0sub dir/it's b.txt\0")
+    }
+
+    @MainActor @Test func parallelSyncWorksWithBothSystemAndHomebrewEngines() async throws {
+        let engines: [RsyncEnginePreference] = [.system, .homebrew]
+        for pref in engines {
+            let suiteName = "ParEngineTests-\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let engineManager = RsyncEngineManager(userDefaults: defaults)
+            if pref == .homebrew && !engineManager.isHomebrewInstalled {
+                continue
+            }
+            engineManager.preference = pref
+
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rsync-par-eng-\(UUID().uuidString)")
+            let source = directory.appendingPathComponent("source")
+            let destination = directory.appendingPathComponent("destination")
+            try FileManager.default.createDirectory(at: source.appendingPathComponent("sub dir"), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+
+            try Data("alpha".utf8).write(to: source.appendingPathComponent("a.txt"))
+            try Data("beta".utf8).write(to: source.appendingPathComponent("sub dir/it's b.txt"))
+            try Data("gamma".utf8).write(to: source.appendingPathComponent("c.txt"))
+
+            let model = SyncTaskViewModel(storageDirectory: directory, engineManager: engineManager)
+            model.addTask(
+                name: "Parallel-\(pref.rawValue)",
+                arguments: "-av",
+                source: source.path + "/",
+                destination: destination.path + "/",
+                parallelTransfers: 2
+            )
+            model.runSync(task: try #require(model.tasks.first))
+            for _ in 0..<200 where model.runningTaskID != nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(model.runningTaskID == nil)
+            #expect(model.logs.last?.success == true)
+            #expect(try String(contentsOf: destination.appendingPathComponent("a.txt"), encoding: .utf8) == "alpha")
+            #expect(try String(contentsOf: destination.appendingPathComponent("sub dir/it's b.txt"), encoding: .utf8) == "beta")
+            #expect(try String(contentsOf: destination.appendingPathComponent("c.txt"), encoding: .utf8) == "gamma")
+        }
+    }
+
     @MainActor @Test func asyncCommandReportsExitStatus() async throws {
         let result: (String, Int32) = try await withCheckedThrowingContinuation { continuation in
             do {

@@ -18,6 +18,7 @@ struct ShellHelper {
     static func startCommand(_ command: String,
                              environment: [String: String] = [:],
                              currentDirectoryURL: URL? = nil,
+                             standardInputData: Data? = nil,
                              cleanup: (@Sendable () -> Void)? = nil,
                              onOutput: (@MainActor (String) -> Void)? = nil,
                              completion: @escaping @MainActor (String, Int32) -> Void) throws -> Process {
@@ -25,6 +26,10 @@ struct ShellHelper {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        let inputPipe = standardInputData != nil ? Pipe() : nil
+        if let inputPipe {
+            process.standardInput = inputPipe
+        }
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-c", command]
         if let currentDirectoryURL {
@@ -40,8 +45,15 @@ struct ShellHelper {
         do {
             try process.run()
         } catch {
+            try? inputPipe?.fileHandleForWriting.close()
             cleanup?()
             throw error
+        }
+        if let inputData = standardInputData, let writer = inputPipe?.fileHandleForWriting {
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { try? writer.close() }
+                try? writer.write(contentsOf: inputData)
+            }
         }
         let reader = pipe.fileHandleForReading
         DispatchQueue.global(qos: .userInitiated).async {

@@ -169,12 +169,9 @@ struct ParallelSyncPlanner {
         return buckets.filter { !$0.isEmpty }
     }
 
-    static func writeFilesFromTempFile(_ paths: [String]) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rsync-files-\(UUID().uuidString).lst")
-        let content = paths.joined(separator: "\0") + "\0"
-        try Data(content.utf8).write(to: url, options: .atomic)
-        return url
+    static func filesFromInputData(_ paths: [String]) -> Data {
+        guard !paths.isEmpty else { return Data() }
+        return Data((paths.joined(separator: "\0") + "\0").utf8)
     }
 
     private static func sourceLastComponent(for source: String) -> String {
