@@ -215,7 +215,7 @@ struct rsync_managerTests {
         #expect(RsyncProgressParser.combineWorkerOutputs(banner: nil, outputs: ["a.txt\n", "", "b.txt\n"]) == "a.txt\nb.txt")
 
         #expect(RsyncProgressParser.scanningPhaseText(scannedFiles: 0) == "Scanning files…")
-        #expect(RsyncProgressParser.scanningPhaseText(scannedFiles: 86_580) == "Scanning files (\(86_580.formatted()))…")
+        #expect(RsyncProgressParser.scanningPhaseText(scannedFiles: 86_580) == "Scanning files (\(86_580.formatted()) found)…")
     }
 
     @Test func progressParserSumsWorkerTransferSummaries() {

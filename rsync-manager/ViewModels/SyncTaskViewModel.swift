@@ -225,7 +225,7 @@ class SyncTaskViewModel: ObservableObject {
                             self.syncPhaseDescription = nil
                         }
                     } else if let scanned = parser.scannedFileCount {
-                        self.syncPhaseDescription = "Scanning files (\(scanned) found)…"
+                        self.syncPhaseDescription = RsyncProgressParser.scanningPhaseText(scannedFiles: scanned)
                     }
                     if let file = parser.currentTransferFile, self.currentTransferFile != file {
                         self.currentTransferFile = file

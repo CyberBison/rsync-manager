@@ -194,7 +194,7 @@ struct RsyncProgressParser {
     }
 
     static func scanningPhaseText(scannedFiles: Int) -> String {
-        scannedFiles > 0 ? "Scanning files (\(scannedFiles.formatted()))…" : "Scanning files…"
+        scannedFiles > 0 ? "Scanning files (\(scannedFiles.formatted()) found)…" : "Scanning files…"
     }
 
     private mutating func appendOutputLine(ending: String) {
