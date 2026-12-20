@@ -67,7 +67,7 @@ struct FormView: View {
                     }
                     Picker("Parallel Transfers", selection: $parallelTransfers) {
                         ForEach(SyncTask.parallelTransferOptions, id: \.self) { count in
-                            Text(count == 1 ? "1 (Standard)" : "\(count) workers").tag(count)
+                            Text(count == 1 ? "1 (Safest)" : "\(count) workers").tag(count)
                         }
                     }
                     .pickerStyle(.menu)

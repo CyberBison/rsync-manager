@@ -184,7 +184,7 @@ struct ProfileInspector: View {
         Form {
             Section("Profile Options") {
                 LabeledContent("Direction", value: "One-way")
-                LabeledContent("Parallel transfers", value: task.parallelTransfers > 1 ? "\(task.parallelTransfers) workers" : "1 (Standard)")
+                LabeledContent("Parallel transfers", value: task.parallelTransfers > 1 ? "\(task.parallelTransfers) workers" : "1 (Safest)")
                 LabeledContent("Executable", value: viewModel.activeRsyncEngine.path)
                 LabeledContent("Engine", value: viewModel.activeRsyncEngine.versionSummary)
             }
