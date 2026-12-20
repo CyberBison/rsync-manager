@@ -364,15 +364,31 @@ class SyncTaskViewModel: ObservableObject {
         )
         activeWorkerCount = 0
 
-        if !workerRun.combinedOutput.isEmpty {
-            logSections.append(workerRun.combinedOutput)
+        let workerBody = RsyncProgressParser.combineWorkerOutputs(
+            banner: workerRun.banner,
+            outputs: workerRun.results.map(\.output)
+        )
+        if !workerBody.isEmpty {
+            logSections.append(workerBody)
         }
 
         if let failure = workerRun.results.first(where: { $0.exitCode != 0 }) {
+            if let summary = RsyncProgressParser.formatCombinedSummary(
+                summaries: workerRun.summaries,
+                elapsedSeconds: Date().timeIntervalSince(workerRun.startedAt)
+            ) {
+                logSections.append(summary)
+            }
             finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: failure.exitCode)
             return
         }
         if isStopping {
+            if let summary = RsyncProgressParser.formatCombinedSummary(
+                summaries: workerRun.summaries,
+                elapsedSeconds: Date().timeIntervalSince(workerRun.startedAt)
+            ) {
+                logSections.append(summary)
+            }
             finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: 1)
             return
         }
@@ -393,13 +409,30 @@ class SyncTaskViewModel: ObservableObject {
                 controlSocketPath: socketPath
             )
             let sweepResult = await runTrackedCommand(sweepCommand, currentDirectoryURL: sweepCwd)
-            if !sweepResult.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                logSections.append("=== Finalize ===\n\(sweepResult.output)")
+            var sweepParser = RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true)
+            sweepParser.ingest(sweepResult.output)
+            sweepParser.finish()
+            let sweepBody = sweepParser.formattedOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sweepBody.isEmpty {
+                logSections.append("=== Finalize ===\n\(sweepBody)")
+            }
+            if let summary = RsyncProgressParser.formatCombinedSummary(
+                summaries: workerRun.summaries,
+                finalizationSummary: sweepParser.transferSummary,
+                elapsedSeconds: Date().timeIntervalSince(workerRun.startedAt)
+            ) {
+                logSections.append(summary)
             }
             finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: sweepResult.exitCode)
             return
         }
 
+        if let summary = RsyncProgressParser.formatCombinedSummary(
+            summaries: workerRun.summaries,
+            elapsedSeconds: Date().timeIntervalSince(workerRun.startedAt)
+        ) {
+            logSections.append(summary)
+        }
         finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: 0)
     }
 
@@ -412,7 +445,7 @@ class SyncTaskViewModel: ObservableObject {
         controlSocketPath: String?,
         totalFiles: Int,
         totalBytes: Int64
-    ) async -> (results: [(output: String, exitCode: Int32)], combinedOutput: String) {
+    ) async -> (results: [(output: String, exitCode: Int32)], banner: String?, summaries: [RsyncProgressParser.TransferSummary], startedAt: Date) {
         var prepared: [(command: String, currentDirectoryURL: URL?, inputData: Data)] = []
         for bucket in buckets {
             let inputData = ParallelSyncPlanner.filesFromInputData(bucket.map(\.relativePath))
@@ -518,17 +551,12 @@ class SyncTaskViewModel: ObservableObject {
             }
         }
 
-        let elapsed = Date().timeIntervalSince(workersStartedAt)
-        let combinedSummary = RsyncProgressParser.formatCombinedSummary(
-            summaries: parsers.map(\.transferSummary),
-            elapsedSeconds: elapsed
+        return (
+            results,
+            parsers.lazy.compactMap(\.fileListBanner).first,
+            parsers.map(\.transferSummary),
+            workersStartedAt
         )
-        let combinedOutput = RsyncProgressParser.combineWorkerOutputs(
-            banner: parsers.lazy.compactMap(\.fileListBanner).first,
-            outputs: results.map(\.output),
-            summary: combinedSummary
-        )
-        return (results, combinedOutput)
     }
 
     private func runTrackedCommand(

@@ -145,7 +145,11 @@ struct RsyncProgressParser {
         return parseByteCount(firstToken)
     }
 
-    static func formatCombinedSummary(summaries: [TransferSummary], elapsedSeconds: Double) -> String? {
+    static func formatCombinedSummary(
+        summaries: [TransferSummary],
+        finalizationSummary: TransferSummary? = nil,
+        elapsedSeconds: Double
+    ) -> String? {
         var sent: Int64 = 0
         var received: Int64 = 0
         var totalSize: Int64 = 0
@@ -157,6 +161,15 @@ struct RsyncProgressParser {
             totalSize += s.totalSizeBytes
             if s.hasSentReceived { hasSentReceived = true }
             if s.hasTotalSize { hasTotalSize = true }
+        }
+        if let fin = finalizationSummary {
+            sent += fin.sentBytes
+            received += fin.receivedBytes
+            if fin.hasSentReceived { hasSentReceived = true }
+            if fin.hasTotalSize {
+                totalSize = fin.totalSizeBytes
+                hasTotalSize = true
+            }
         }
         guard hasSentReceived || hasTotalSize else { return nil }
 

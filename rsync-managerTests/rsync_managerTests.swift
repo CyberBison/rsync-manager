@@ -247,6 +247,20 @@ struct rsync_managerTests {
         )
         #expect(combined == "receiving file list ...\na.txt\nb.txt\n\nsent 22,372 bytes  received 1,203 bytes  11,787.50 bytes/sec\ntotal size is 101,278  speedup is 4.30")
 
+        let finalizeSummary = RsyncProgressParser.TransferSummary(
+            sentBytes: 100,
+            receivedBytes: 25,
+            totalSizeBytes: 100_000,
+            hasSentReceived: true,
+            hasTotalSize: true
+        )
+        let withFinalize = RsyncProgressParser.formatCombinedSummary(
+            summaries: [worker1.transferSummary, worker2.transferSummary],
+            finalizationSummary: finalizeSummary,
+            elapsedSeconds: 2.0
+        )
+        #expect(withFinalize == "sent 22,472 bytes  received 1,228 bytes  11,850.00 bytes/sec\ntotal size is 100,000  speedup is 4.22")
+
         var defaultParser = RsyncProgressParser(mode: .openrsync)
         defaultParser.ingest("a.txt\nsent 100 bytes  received 20 bytes  1,200.00 bytes/sec\ntotal size is 100  speedup is 0.83\n")
         #expect(defaultParser.formattedOutput == "a.txt\nsent 100 bytes  received 20 bytes  1,200.00 bytes/sec\ntotal size is 100  speedup is 0.83\n")
@@ -496,9 +510,8 @@ struct rsync_managerTests {
         let result = model.logs.last?.result ?? ""
         #expect(result.contains("=== Worker") == false)
         #expect(result.components(separatedBy: "building file list").count <= 2)
-        let workerPart = result.components(separatedBy: "=== Finalize ===").first ?? result
-        #expect(workerPart.components(separatedBy: "sent ").count == 2)
-        #expect(workerPart.components(separatedBy: "total size is ").count == 2)
+        #expect(result.components(separatedBy: "sent ").count == 2)
+        #expect(result.components(separatedBy: "total size is ").count == 2)
         #expect(model.tasks.first?.lastSyncStatus == "success")
         #expect(try String(contentsOf: destination.appendingPathComponent("it's file 0.txt"), encoding: .utf8) == "payload-0")
         #expect(try String(contentsOf: destination.appendingPathComponent("nested dir/file_1.txt"), encoding: .utf8) == "payload-1")
