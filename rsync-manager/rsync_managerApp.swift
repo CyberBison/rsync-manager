@@ -28,10 +28,15 @@ struct rsync_managerApp: App {
             ContentView().environmentObject(viewModel).preferredColorScheme(testAppearance)
         }
         .defaultSize(width: 1080, height: 740)
-        .commands { ProfileCommands() }
+        .commands {
+            ProfileCommands()
+            HelpCommands()
+        }
         Settings { SettingsView().preferredColorScheme(testAppearance) }
     }
 }
+
+let rsyncHelpGuideURL = URL(string: "https://github.com/CyberBison/rsync-manager/blob/main/rsync_help_guide.md")!
 
 struct ProfileCommands: Commands {
     @FocusedValue(\.newSyncProfile) private var newProfile
@@ -42,6 +47,19 @@ struct ProfileCommands: Commands {
                 .disabled(newProfile == nil)
         }
     }
+}
+
+struct HelpCommands: Commands {
+    var body: some Commands {
+        CommandGroup(replacing: .help) {
+            Button("rsync-manager Help") { openHelpGuide() }
+                .keyboardShortcut("?", modifiers: .command)
+        }
+    }
+}
+
+func openHelpGuide() {
+    NSWorkspace.shared.open(rsyncHelpGuideURL)
 }
 
 func promptFullDiskAccess() {

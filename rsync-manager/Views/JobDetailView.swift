@@ -184,7 +184,7 @@ struct ProfileInspector: View {
 
 struct RsyncGuideLink: View {
     var body: some View {
-        Link(destination: URL(string: "https://github.com/cyberbison/rsync-manager/blob/main/rsync_help_guide.md")!) {
+        Link(destination: rsyncHelpGuideURL) {
             Label("Rsync Argument Guide", systemImage: "book")
         }
     }

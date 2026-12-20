@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import rsync_manager
@@ -87,5 +88,15 @@ struct rsync_managerTests {
         restored.updateTask(original, name: "Renamed", arguments: "--dry-run", source: "/new/", destination: "/backup")
         #expect(restored.tasks.first?.id == original.id)
         #expect(restored.tasks.first?.arguments == "--dry-run")
+    }
+
+    @MainActor @Test func helpMenuReplacesDefaultShowHelp() throws {
+        #expect(rsyncHelpGuideURL.absoluteString == "https://github.com/CyberBison/rsync-manager/blob/main/rsync_help_guide.md")
+        let helpMenu = try #require(NSApp.helpMenu ?? NSApp.mainMenu?.item(withTitle: "Help")?.submenu)
+        let item = try #require(helpMenu.items.first { $0.title == "rsync-manager Help" })
+        #expect(item.isEnabled)
+        #expect(item.keyEquivalent == "?")
+        #expect(item.action != nil)
+        #expect(item.action != #selector(NSApplication.showHelp(_:)))
     }
 }
