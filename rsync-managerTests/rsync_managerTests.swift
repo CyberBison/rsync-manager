@@ -152,14 +152,15 @@ struct rsync_managerTests {
     }
 
     @Test func progressParserHandlesGNUWorkerConsideredCountsAndAggregation() {
-        var worker1 = RsyncProgressParser(mode: .openrsync)
+        var worker1 = RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true)
         worker1.ingest("receiving file list ... \n 0 files...\r43,290 files to consider\n")
         #expect(worker1.totalConsideredFiles == 43_290)
         #expect(worker1.scannedFileCount == 43_290)
         #expect(worker1.currentTransferFile == nil)
-        #expect(worker1.formattedOutput == "receiving file list ... \n")
+        #expect(worker1.fileListBanner == "receiving file list ...")
+        #expect(worker1.formattedOutput.isEmpty)
 
-        var worker2 = RsyncProgressParser(mode: .openrsync)
+        var worker2 = RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true)
         worker2.ingest(" 0 files...\r43,290 files to consider\n")
 
         let scanning = RsyncProgressParser.aggregateParallelProgress(
@@ -192,6 +193,29 @@ struct rsync_managerTests {
             bucketCounts: [100, 100]
         )
         #expect(done.progress == 1.0)
+    }
+
+    @Test func progressParserSeparatesFileListBannerAndKeepsErrors() {
+        var errorParser = RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true)
+        errorParser.ingest("receiving file list ... rsync: [sender] change_dir \"/x\" failed: No such file or directory (2)\n")
+        #expect(errorParser.fileListBanner == "receiving file list ...")
+        #expect(errorParser.formattedOutput == "rsync: [sender] change_dir \"/x\" failed: No such file or directory (2)\n")
+
+        var pushParser = RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true)
+        pushParser.ingest("building file list ... done\nfile.txt\n")
+        #expect(pushParser.fileListBanner == "building file list ...")
+        #expect(pushParser.formattedOutput == "file.txt\n")
+
+        var defaultParser = RsyncProgressParser(mode: .openrsync)
+        defaultParser.ingest("receiving file list ... \n")
+        #expect(defaultParser.formattedOutput == "receiving file list ... \n")
+        #expect(defaultParser.fileListBanner == nil)
+
+        #expect(RsyncProgressParser.combineWorkerOutputs(banner: "receiving file list ...", outputs: ["a.txt\n", "", "b.txt\n"]) == "receiving file list ...\na.txt\nb.txt")
+        #expect(RsyncProgressParser.combineWorkerOutputs(banner: nil, outputs: ["a.txt\n", "", "b.txt\n"]) == "a.txt\nb.txt")
+
+        #expect(RsyncProgressParser.scanningPhaseText(scannedFiles: 0) == "Scanning files…")
+        #expect(RsyncProgressParser.scanningPhaseText(scannedFiles: 86_580) == "Scanning files (\(86_580.formatted()))…")
     }
 
     @Test func parallelPlannerParsesDiscoveryAndBalancesBuckets() {
@@ -435,7 +459,9 @@ struct rsync_managerTests {
         #expect(model.syncProgress == nil)
         #expect(model.logs.count == 1)
         #expect(model.logs.last?.success == true)
-        #expect(model.logs.last?.result.contains("=== Worker") == false)
+        let result = model.logs.last?.result ?? ""
+        #expect(result.contains("=== Worker") == false)
+        #expect(result.components(separatedBy: "building file list").count <= 2)
         #expect(model.tasks.first?.lastSyncStatus == "success")
         #expect(try String(contentsOf: destination.appendingPathComponent("it's file 0.txt"), encoding: .utf8) == "payload-0")
         #expect(try String(contentsOf: destination.appendingPathComponent("nested dir/file_1.txt"), encoding: .utf8) == "payload-1")

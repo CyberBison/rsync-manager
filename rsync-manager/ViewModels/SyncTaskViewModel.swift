@@ -349,9 +349,10 @@ class SyncTaskViewModel: ObservableObject {
 
         activeWorkerCount = buckets.count
         syncProgress = nil
+        currentTransferFile = nil
         syncPhaseDescription = "Scanning files…"
 
-        let workerResults = await runWorkersConcurrently(
+        let workerRun = await runWorkersConcurrently(
             task: task,
             buckets: buckets,
             baseWorkerArgs: baseWorkerArgs,
@@ -363,14 +364,11 @@ class SyncTaskViewModel: ObservableObject {
         )
         activeWorkerCount = 0
 
-        for result in workerResults {
-            let trimmed = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                logSections.append(trimmed)
-            }
+        if !workerRun.combinedOutput.isEmpty {
+            logSections.append(workerRun.combinedOutput)
         }
 
-        if let failure = workerResults.first(where: { $0.exitCode != 0 }) {
+        if let failure = workerRun.results.first(where: { $0.exitCode != 0 }) {
             finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: failure.exitCode)
             return
         }
@@ -414,7 +412,7 @@ class SyncTaskViewModel: ObservableObject {
         controlSocketPath: String?,
         totalFiles: Int,
         totalBytes: Int64
-    ) async -> [(output: String, exitCode: Int32)] {
+    ) async -> (results: [(output: String, exitCode: Int32)], combinedOutput: String) {
         var prepared: [(command: String, currentDirectoryURL: URL?, inputData: Data)] = []
         for bucket in buckets {
             let inputData = ParallelSyncPlanner.filesFromInputData(bucket.map(\.relativePath))
@@ -435,7 +433,8 @@ class SyncTaskViewModel: ObservableObject {
         }
 
         let bucketCounts = buckets.map(\.count)
-        var parsers = Array(repeating: RsyncProgressParser(mode: .openrsync), count: prepared.count)
+        var parsers = Array(repeating: RsyncProgressParser(mode: .openrsync, separatesFileListBanner: true), count: prepared.count)
+        var latestFile: String?
         var results = Array(repeating: (output: "", exitCode: Int32(0)), count: prepared.count)
         var remaining = prepared.count
         var activeCount = prepared.count
@@ -452,23 +451,28 @@ class SyncTaskViewModel: ObservableObject {
                         standardInputData: entry.inputData,
                         onOutput: { [weak self] chunk in
                             guard let self else { return }
+                            let previousFile = parsers[idx].currentTransferFile
                             parsers[idx].ingest(chunk)
+                            if let file = parsers[idx].currentTransferFile, file != previousFile {
+                                latestFile = file
+                            }
                             let agg = RsyncProgressParser.aggregateParallelProgress(
                                 parsers: parsers,
                                 bucketCounts: bucketCounts
                             )
-                            if agg.hasStartedTransfer {
-                                if self.syncProgress != agg.progress { self.syncProgress = agg.progress }
+                            if let latestFile {
+                                if let progress = agg.progress, self.syncProgress != progress {
+                                    self.syncProgress = progress
+                                }
                                 if self.syncPhaseDescription != nil {
                                     self.syncPhaseDescription = nil
                                 }
-                                if let file = parsers[idx].currentTransferFile, self.currentTransferFile != file {
-                                    self.currentTransferFile = file
+                                if self.currentTransferFile != latestFile {
+                                    self.currentTransferFile = latestFile
                                 }
-                            } else if agg.scannedFiles > 0 {
+                            } else {
                                 if self.syncProgress != nil { self.syncProgress = nil }
-                                let displayTotal = max(agg.totalFiles, agg.scannedFiles)
-                                let phase = "Scanning files (\(agg.scannedFiles.formatted()) / \(displayTotal.formatted()))…"
+                                let phase = RsyncProgressParser.scanningPhaseText(scannedFiles: agg.scannedFiles)
                                 if self.syncPhaseDescription != phase {
                                     self.syncPhaseDescription = phase
                                 }
@@ -513,7 +517,11 @@ class SyncTaskViewModel: ObservableObject {
             }
         }
 
-        return results
+        let combinedOutput = RsyncProgressParser.combineWorkerOutputs(
+            banner: parsers.lazy.compactMap(\.fileListBanner).first,
+            outputs: results.map(\.output)
+        )
+        return (results, combinedOutput)
     }
 
     private func runTrackedCommand(

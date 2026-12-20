@@ -7,6 +7,7 @@ enum RsyncProgressMode {
 
 struct RsyncProgressParser {
     let mode: RsyncProgressMode
+    let separatesFileListBanner: Bool
     private(set) var progress: Double?
     private(set) var scannedFileCount: Int?
     private(set) var totalConsideredFiles: Int?
@@ -14,6 +15,7 @@ struct RsyncProgressParser {
     private(set) var currentFileFraction: Double = 0.0
     private(set) var hasStartedTransfer: Bool = false
     private(set) var currentTransferFile: String?
+    private(set) var fileListBanner: String?
     private(set) var currentFileBytesTransferred: Int64 = 0
     private(set) var completedFileBytes: Int64 = 0
     private(set) var completedFileCount: Int = 0
@@ -25,8 +27,9 @@ struct RsyncProgressParser {
     private var currentSegment = ""
     private var pendingCarriageReturn = false
 
-    init(mode: RsyncProgressMode = .openrsync) {
+    init(mode: RsyncProgressMode = .openrsync, separatesFileListBanner: Bool = false) {
         self.mode = mode
+        self.separatesFileListBanner = separatesFileListBanner
     }
 
     mutating func ingest(_ chunk: String) {
@@ -91,16 +94,44 @@ struct RsyncProgressParser {
         return (fraction, scannedFiles, totalFiles, true)
     }
 
+    static func splitFileListBanner(_ line: String) -> (banner: String, remainder: String)? {
+        let leading = line.drop(while: { $0 == " " })
+        for kind in ["receiving file list ...", "building file list ..."] where leading.hasPrefix(kind) {
+            let rest = leading.dropFirst(kind.count).trimmingCharacters(in: .whitespaces)
+            return (kind, rest)
+        }
+        return nil
+    }
+
+    static func combineWorkerOutputs(banner: String?, outputs: [String]) -> String {
+        let bodies = outputs.compactMap { o -> String? in
+            let t = o.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        return ((banner.map { [$0] } ?? []) + bodies).joined(separator: "\n")
+    }
+
+    static func scanningPhaseText(scannedFiles: Int) -> String {
+        scannedFiles > 0 ? "Scanning files (\(scannedFiles.formatted()))…" : "Scanning files…"
+    }
+
     private mutating func appendOutputLine(ending: String) {
         guard !updateTransferProgress(from: currentSegment) else { return }
 
-        let trimmed = currentSegment.trimmingCharacters(in: .whitespaces)
+        var segment = currentSegment
+        if separatesFileListBanner, let split = Self.splitFileListBanner(segment) {
+            if fileListBanner == nil { fileListBanner = split.banner }
+            if split.remainder.isEmpty || split.remainder == "done" { return }
+            segment = split.remainder
+        }
+
+        let trimmed = segment.trimmingCharacters(in: .whitespaces)
         if let scanned = Self.parseGNUScannedFiles(trimmed) {
             recordScannedFiles(scanned, from: trimmed)
             return
         }
 
-        formattedOutput += currentSegment + ending
+        formattedOutput += segment + ending
 
         if let total = Self.parseTransferStarting(trimmed) {
             totalEntries = total
