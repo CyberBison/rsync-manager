@@ -83,6 +83,72 @@ class SyncTaskViewModel: ObservableObject {
         }
     }
 
+    static func isLocalPath(_ rawPath: String) -> Bool {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.lowercased().hasPrefix("rsync://") {
+            return false
+        }
+        if trimmed.hasPrefix("/") || trimmed == "~" || trimmed.hasPrefix("~/") {
+            return true
+        }
+        if let colonIndex = trimmed.firstIndex(of: ":") {
+            if let slashIndex = trimmed.firstIndex(of: "/") {
+                if colonIndex < slashIndex {
+                    return false
+                }
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func isDryRun(_ arguments: String) -> Bool {
+        arguments.split(whereSeparator: { $0.isWhitespace }).contains { token in
+            if token == "--dry-run" { return true }
+            guard token.hasPrefix("-"), !token.hasPrefix("--"), !token.contains("=") else { return false }
+            let flags = token.dropFirst()
+            return !flags.isEmpty && flags.allSatisfy(\.isLetter) && !flags.contains(where: { "efTMB".contains($0) }) && flags.contains("n")
+        }
+    }
+
+    /// GNU rsync 3.x walks absolute destination paths component-by-component with openat(O_RDONLY),
+    /// which fails with EPERM under macOS App Sandbox when only the destination folder (not its parents)
+    /// is granted via a security-scoped bookmark. Setting the process cwd via posix_spawn chdir and
+    /// passing "." bypasses the parent walk while keeping the exec prefix intact.
+    func resolveGNU3LocalDestination(
+        source: String,
+        destination: String,
+        arguments: String
+    ) -> (destination: String, currentDirectoryURL: URL?) {
+        guard activeRsyncEngine.isGNU3 else { return (destination, nil) }
+        guard Self.isLocalPath(destination) else { return (destination, nil) }
+        if Self.isLocalPath(source) && !source.hasPrefix("/") {
+            return (destination, nil)
+        }
+        let trimmed = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "./" else { return (destination, nil) }
+
+        var normalized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+
+        let fileManager = FileManager.default
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: normalized, isDirectory: &isDir) {
+            guard isDir.boolValue else { return (destination, nil) }
+            return (".", URL(fileURLWithPath: normalized, isDirectory: true))
+        }
+
+        if !Self.isDryRun(arguments),
+           (try? fileManager.createDirectory(atPath: normalized, withIntermediateDirectories: true)) != nil {
+            return (".", URL(fileURLWithPath: normalized, isDirectory: true))
+        }
+        return (destination, nil)
+    }
+
     func buildRsyncCommand(
         for task: SyncTask,
         arguments overrideArguments: String? = nil,
@@ -131,9 +197,15 @@ class SyncTaskViewModel: ObservableObject {
     private func runSingleStreamSync(task: SyncTask, controlSocketPath: String? = nil, prefixNotes: [String] = []) {
         let engine = activeRsyncEngine
         let effectiveArgs = RsyncProgressParser.decorateArguments(task.arguments, engine: engine, forParallelWorker: false)
+        let (effectiveDestination, currentDirectoryURL) = resolveGNU3LocalDestination(
+            source: task.source,
+            destination: task.destination,
+            arguments: effectiveArgs
+        )
         let baseCommand = buildRsyncCommand(
             for: task,
             arguments: effectiveArgs,
+            destination: effectiveDestination,
             controlSocketPath: controlSocketPath
         )
         let mode: RsyncProgressMode = engine.supportsInfoProgress2 ? .gnuProgress2 : .openrsync
@@ -143,6 +215,7 @@ class SyncTaskViewModel: ObservableObject {
         do {
             let process = try ShellHelper.startCommand(
                 baseCommand,
+                currentDirectoryURL: currentDirectoryURL,
                 onOutput: { [weak self] chunk in
                     guard let self else { return }
                     parser.ingest(chunk)
@@ -195,12 +268,18 @@ class SyncTaskViewModel: ObservableObject {
         // Phase 1: Discovery dry-run
         syncPhaseDescription = "Scanning files…"
         let discoveryArgs = ParallelSyncPlanner.discoveryArguments(from: task.arguments)
+        let (discoveryDestination, discoveryCwd) = resolveGNU3LocalDestination(
+            source: task.source,
+            destination: task.destination,
+            arguments: discoveryArgs
+        )
         let discoveryCommand = buildRsyncCommand(
             for: task,
             arguments: discoveryArgs,
+            destination: discoveryDestination,
             controlSocketPath: socketPath
         )
-        let discoveryResult = await runTrackedCommand(discoveryCommand) { [weak self] _ in
+        let discoveryResult = await runTrackedCommand(discoveryCommand, currentDirectoryURL: discoveryCwd) { [weak self] _ in
             guard let self else { return }
             if self.syncPhaseDescription == nil {
                 self.syncPhaseDescription = "Scanning files…"
@@ -246,14 +325,19 @@ class SyncTaskViewModel: ObservableObject {
                 let dirsFile = try ParallelSyncPlanner.writeFilesFromTempFile(plan.directoriesToCreate)
                 tempFiles.append(dirsFile)
                 let dirsArgs = "\(ParallelSyncPlanner.workerArguments(from: task.arguments)) --files-from=\(ShellHelper.quote(dirsFile.path)) -0 --dirs --no-recursive"
+                let (dirsDestination, dirsCwd) = resolveGNU3LocalDestination(
+                    source: plan.workerSource,
+                    destination: plan.workerDestination,
+                    arguments: dirsArgs
+                )
                 let dirsCommand = buildRsyncCommand(
                     for: task,
                     arguments: dirsArgs,
                     source: plan.workerSource,
-                    destination: plan.workerDestination,
+                    destination: dirsDestination,
                     controlSocketPath: socketPath
                 )
-                let dirsResult = await runTrackedCommand(dirsCommand)
+                let dirsResult = await runTrackedCommand(dirsCommand, currentDirectoryURL: dirsCwd)
                 if isStopping || dirsResult.exitCode != 0 {
                     logSections.append(dirsResult.output)
                     finishRun(taskId: task.id, output: Self.combineSections(logSections), exitCode: dirsResult.exitCode)
@@ -311,12 +395,18 @@ class SyncTaskViewModel: ObservableObject {
         // Phase 3: Finalization sweep for metadata, symlinks, and --delete
         if plan.needsFinalizationPass {
             syncPhaseDescription = "Finalizing metadata & deletions…"
+            let (sweepDestination, sweepCwd) = resolveGNU3LocalDestination(
+                source: task.source,
+                destination: task.destination,
+                arguments: task.arguments
+            )
             let sweepCommand = buildRsyncCommand(
                 for: task,
                 arguments: task.arguments,
+                destination: sweepDestination,
                 controlSocketPath: socketPath
             )
-            let sweepResult = await runTrackedCommand(sweepCommand)
+            let sweepResult = await runTrackedCommand(sweepCommand, currentDirectoryURL: sweepCwd)
             if !sweepResult.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 logSections.append("=== Finalize ===\n\(sweepResult.output)")
             }
@@ -338,20 +428,25 @@ class SyncTaskViewModel: ObservableObject {
         totalBytes: Int64,
         tempFiles: inout [URL]
     ) async -> [(output: String, exitCode: Int32)] {
-        var prepared: [(command: String, fileURL: URL)] = []
+        var prepared: [(command: String, currentDirectoryURL: URL?, fileURL: URL)] = []
         for bucket in buckets {
             do {
                 let fileURL = try ParallelSyncPlanner.writeFilesFromTempFile(bucket.map(\.relativePath))
                 tempFiles.append(fileURL)
                 let workerArgs = "\(baseWorkerArgs) --files-from=\(ShellHelper.quote(fileURL.path)) -0"
+                let (effectiveDestination, currentDirectoryURL) = resolveGNU3LocalDestination(
+                    source: workerSource,
+                    destination: workerDestination,
+                    arguments: workerArgs
+                )
                 let command = buildRsyncCommand(
                     for: task,
                     arguments: workerArgs,
                     source: workerSource,
-                    destination: workerDestination,
+                    destination: effectiveDestination,
                     controlSocketPath: controlSocketPath
                 )
-                prepared.append((command, fileURL))
+                prepared.append((command, currentDirectoryURL, fileURL))
             } catch {
                 return [(error.localizedDescription, 1)]
             }
@@ -370,6 +465,7 @@ class SyncTaskViewModel: ObservableObject {
                 do {
                     let process = try ShellHelper.startCommand(
                         entry.command,
+                        currentDirectoryURL: entry.currentDirectoryURL,
                         onOutput: { [weak self] chunk in
                             guard let self else { return }
                             parsers[idx].ingest(chunk)
@@ -423,12 +519,17 @@ class SyncTaskViewModel: ObservableObject {
 
     private func runTrackedCommand(
         _ command: String,
+        currentDirectoryURL: URL? = nil,
         onOutput: (@MainActor (String) -> Void)? = nil
     ) async -> (output: String, exitCode: Int32) {
         let key = UUID()
         return await withCheckedContinuation { continuation in
             do {
-                let process = try ShellHelper.startCommand(command, onOutput: onOutput) { [weak self] output, exitCode in
+                let process = try ShellHelper.startCommand(
+                    command,
+                    currentDirectoryURL: currentDirectoryURL,
+                    onOutput: onOutput
+                ) { [weak self] output, exitCode in
                     self?.runningProcesses.removeValue(forKey: key)
                     continuation.resume(returning: (output, exitCode))
                 }

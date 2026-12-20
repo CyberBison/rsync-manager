@@ -17,6 +17,7 @@ struct ShellHelper {
     @MainActor
     static func startCommand(_ command: String,
                              environment: [String: String] = [:],
+                             currentDirectoryURL: URL? = nil,
                              cleanup: (@Sendable () -> Void)? = nil,
                              onOutput: (@MainActor (String) -> Void)? = nil,
                              completion: @escaping @MainActor (String, Int32) -> Void) throws -> Process {
@@ -26,6 +27,9 @@ struct ShellHelper {
         process.standardError = pipe
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-c", command]
+        if let currentDirectoryURL {
+            process.currentDirectoryURL = currentDirectoryURL
+        }
         if !environment.isEmpty {
             var env = ProcessInfo.processInfo.environment
             for (key, value) in environment {

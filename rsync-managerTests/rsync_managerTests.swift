@@ -337,4 +337,96 @@ struct rsync_managerTests {
         #expect(restored.tasks.first?.id == original.id)
         #expect(restored.tasks.first?.arguments == "--dry-run")
     }
+
+    @MainActor @Test func gnuRsyncUsesCurrentDirectoryAndDotForLocalDestination() throws {
+        let suiteName = "GNUDestTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rsync-gnu-cwd-\(UUID().uuidString)", isDirectory: true)
+        let source = root.appendingPathComponent("src", isDirectory: true)
+        let existingDir = root.appendingPathComponent("existing_dst", isDirectory: true)
+        let newDir = root.appendingPathComponent("new_dst", isDirectory: true)
+        let dryRunDir = root.appendingPathComponent("dry_run_dst", isDirectory: true)
+        let regularFile = root.appendingPathComponent("target.txt")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: existingDir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: regularFile)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let engineManager = RsyncEngineManager(
+            userDefaults: defaults,
+            homebrewCandidatePaths: ["/opt/homebrew/bin/rsync"],
+            systemPath: "/usr/bin/rsync",
+            isExecutable: { _ in true },
+            versionRunner: { path in
+                path.contains("homebrew")
+                    ? "rsync  version 3.5.2  protocol version 32"
+                    : "openrsync: protocol version 29"
+            }
+        )
+        engineManager.preference = .homebrew
+        let model = SyncTaskViewModel(storageDirectory: root, engineManager: engineManager)
+
+        let existing = model.resolveGNU3LocalDestination(
+            source: source.path + "/",
+            destination: existingDir.path + "/",
+            arguments: "-av"
+        )
+        #expect(existing.destination == ".")
+        #expect(existing.currentDirectoryURL?.standardizedFileURL.path == existingDir.standardizedFileURL.path)
+
+        let created = model.resolveGNU3LocalDestination(
+            source: source.path + "/",
+            destination: newDir.path,
+            arguments: "-av"
+        )
+        #expect(created.destination == ".")
+        #expect(created.currentDirectoryURL?.standardizedFileURL.path == newDir.standardizedFileURL.path)
+        var isDir: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: newDir.path, isDirectory: &isDir) && isDir.boolValue)
+
+        let dryRun = model.resolveGNU3LocalDestination(
+            source: source.path + "/",
+            destination: dryRunDir.path,
+            arguments: "-av --dry-run"
+        )
+        #expect(dryRun.destination == dryRunDir.path)
+        #expect(dryRun.currentDirectoryURL == nil)
+        #expect(!FileManager.default.fileExists(atPath: dryRunDir.path))
+
+        let shortDryRun = model.resolveGNU3LocalDestination(
+            source: source.path + "/",
+            destination: dryRunDir.path,
+            arguments: "-avn"
+        )
+        #expect(shortDryRun.destination == dryRunDir.path)
+        #expect(shortDryRun.currentDirectoryURL == nil)
+        #expect(!FileManager.default.fileExists(atPath: dryRunDir.path))
+
+        let remote = model.resolveGNU3LocalDestination(
+            source: source.path + "/",
+            destination: "backup@studio.local:/archive/docs/",
+            arguments: "-av"
+        )
+        #expect(remote.destination == "backup@studio.local:/archive/docs/")
+        #expect(remote.currentDirectoryURL == nil)
+
+        let fileResult = model.resolveGNU3LocalDestination(
+            source: source.path + "/a.txt",
+            destination: regularFile.path,
+            arguments: "-av"
+        )
+        #expect(fileResult.destination == regularFile.path)
+        #expect(fileResult.currentDirectoryURL == nil)
+
+        engineManager.preference = .system
+        let systemResult = model.resolveGNU3LocalDestination(
+            source: source.path + "/",
+            destination: existingDir.path,
+            arguments: "-av"
+        )
+        #expect(systemResult.destination == existingDir.path)
+        #expect(systemResult.currentDirectoryURL == nil)
+    }
 }
