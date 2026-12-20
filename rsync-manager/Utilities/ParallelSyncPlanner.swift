@@ -138,8 +138,8 @@ struct ParallelSyncPlanner {
             transferFiles: transferFiles,
             directoriesToCreate: directoriesToCreate,
             needsFinalizationPass: needsFinalizationPass,
-            workerSource: workerSource,
-            workerDestination: workerDestination
+            workerSource: Self.normalizeRemoteHomePath(workerSource),
+            workerDestination: Self.normalizeRemoteHomePath(workerDestination)
         )
     }
 
@@ -174,6 +174,31 @@ struct ParallelSyncPlanner {
         return Data((paths.joined(separator: "\0") + "\0").utf8)
     }
 
+    /// Strips a leading `~/` on SSH remote endpoints because GNU rsync 3.2.4+ escapes `~` to `\~`
+    /// when `--files-from` is enabled, causing the remote server to treat `~` as a literal directory.
+    /// Remote `rsync --server` over SSH already starts in the remote user's `$HOME`.
+    static func normalizeRemoteHomePath(_ endpoint: String) -> String {
+        if endpoint.hasPrefix("/")
+            || endpoint.hasPrefix("~")
+            || endpoint.hasPrefix(".")
+            || endpoint.contains("://")
+            || endpoint.contains("::") {
+            return endpoint
+        }
+        guard let colonIndex = endpoint.firstIndex(of: ":") else { return endpoint }
+        let hostPart = endpoint[..<colonIndex]
+        guard !hostPart.isEmpty && !hostPart.contains("/") else { return endpoint }
+        let remotePath = endpoint[endpoint.index(after: colonIndex)...]
+        if remotePath == "~" || remotePath == "~/" {
+            return "\(hostPart):./"
+        }
+        if remotePath.hasPrefix("~/") {
+            let rest = remotePath.dropFirst(2).drop(while: { $0 == "/" })
+            return rest.isEmpty ? "\(hostPart):./" : "\(hostPart):\(rest)"
+        }
+        return endpoint
+    }
+
     private static func sourceLastComponent(for source: String) -> String {
         let pathPart: String
         if !source.hasPrefix("/"),
@@ -185,7 +210,7 @@ struct ParallelSyncPlanner {
             pathPart = source
         }
         let stripped = stripTrailingSlashes(pathPart)
-        if stripped == "/" || stripped.isEmpty { return "" }
+        if stripped == "/" || stripped == "~" || stripped.isEmpty { return "" }
         return (stripped as NSString).lastPathComponent
     }
 

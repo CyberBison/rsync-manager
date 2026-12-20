@@ -206,6 +206,48 @@ struct rsync_managerTests {
         #expect(data == Data("a.txt\0sub dir/it's b.txt\0".utf8))
     }
 
+    @Test func parallelPlannerNormalizesRemoteHomePathsForFilesFrom() {
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("user@host:~/web/wiki/data/") == "user@host:web/wiki/data/")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("user@host:~/dir with spaces/data/") == "user@host:dir with spaces/data/")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("user@host:~/") == "user@host:./")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("user@host:~") == "user@host:./")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("user@host:~//nested/") == "user@host:nested/")
+
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("user@host:/var/www/") == "user@host:/var/www/")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("user@host:web/data/") == "user@host:web/data/")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("user@host:~other/data/") == "user@host:~other/data/")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("~/Documents/data/") == "~/Documents/data/")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("/tmp/data/") == "/tmp/data/")
+        #expect(ParallelSyncPlanner.normalizeRemoteHomePath("rsync://host/module/~/data/") == "rsync://host/module/~/data/")
+
+        let trailingPlan = ParallelSyncPlanner.parseDiscoveryOutput(
+            ">f+++++++ 42 page.txt\n",
+            source: "nethouse@host:~/web/wiki/data/",
+            destination: "/tmp/dst/",
+            arguments: "-av"
+        )
+        #expect(trailingPlan.workerSource == "nethouse@host:web/wiki/data/")
+        #expect(trailingPlan.workerDestination == "/tmp/dst/")
+
+        let noTrailingPlan = ParallelSyncPlanner.parseDiscoveryOutput(
+            ">f+++++++ 42 wiki/page.txt\n",
+            source: "nethouse@host:~/web/wiki",
+            destination: "/tmp/dst/",
+            arguments: "-av"
+        )
+        #expect(noTrailingPlan.workerSource == "nethouse@host:web/wiki/")
+        #expect(noTrailingPlan.workerDestination == "/tmp/dst/wiki/")
+
+        let homeOnlyPlan = ParallelSyncPlanner.parseDiscoveryOutput(
+            ">f+++++++ 42 notes.txt\n",
+            source: "nethouse@host:~",
+            destination: "/tmp/dst/",
+            arguments: "-av"
+        )
+        #expect(homeOnlyPlan.workerSource == "nethouse@host:./")
+        #expect(homeOnlyPlan.workerDestination == "/tmp/dst/")
+    }
+
     @MainActor @Test func startCommandStreamsStandardInputData() async throws {
         let payload = Data("hello\0sub dir/it's b.txt\0".utf8)
         let result: (String, Int32) = try await withCheckedThrowingContinuation { continuation in
